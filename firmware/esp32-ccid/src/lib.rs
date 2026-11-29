@@ -95,6 +95,12 @@ pub mod pn7160_actdiag;
 pub mod pn7160_rfdark;
 
 #[cfg(all(
+    feature = "m5stick-idle",
+    any(target_arch = "xtensa", target_arch = "riscv32")
+))]
+pub mod m5stick_idle;
+
+#[cfg(all(
     feature = "pn7160-listen",
     any(target_arch = "xtensa", target_arch = "riscv32")
 ))]

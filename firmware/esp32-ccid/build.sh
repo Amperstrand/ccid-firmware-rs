@@ -41,7 +41,7 @@ warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 
 usage() {
     cat <<EOF
-Usage: $0 <c3|c3-ccid|c3-ccid-ble|c3-ccid-ble-diag|m5stick|m5stick-plus-lcd|m5stick-ble|m5stick-spp|m5atom|pn7160-listen|pn7160-rfdark> [--flash <port>] [--dry-run]
+Usage: $0 <c3|c3-ccid|c3-ccid-ble|c3-ccid-ble-diag|m5stick|m5stick-plus-lcd|m5stick-ble|m5stick-spp|m5atom|pn7160-listen|pn7160-rfdark|m5stick-idle> [--flash <port>] [--dry-run]
        $0 product=<name> [board=<name>] [--flash <port>] [--dry-run]
 
 Products (M3 presets, t_0492b7c6 — products.toml is the SSOT):
@@ -384,6 +384,20 @@ case "${BOARD}" in
         FLASH_OFFSET="0x40000"
         FLASH_BAUD="460800"
         ;;
+    m5stick-idle)
+        # #547 rf-dark, m5stick half: MFRC522 has no VEN — the RF-quiet
+        # equivalent is an idle main that never issues a transceive (the
+        # PCD only energizes the field during one). Reset = resume.
+        TOOLCHAIN="esp"
+        SDKCONFIG="${SCRIPT_DIR}/sdkconfig-xtensa.full"
+        TRIPLE="xtensa-esp32-espidf"
+        PROFILE="release"
+        RELEASE_ARGS=(--release)
+        FEATURE_ARGS=(--no-default-features --features m5stick-idle)
+        CHIP="esp32"
+        FLASH_OFFSET="0x40000"
+        FLASH_BAUD="460800"
+        ;;
     pn7160-rfdark)
         # #547 rf-dark idle image: VEN held low — no discovery, no RF.
         # Never marks OTA-valid: reset auto-reverts to the serving slot
@@ -399,7 +413,7 @@ case "${BOARD}" in
         FLASH_BAUD="460800"
         ;;
     *)
-        echo "error: unknown board: ${BOARD} (expected c3, c3-ccid, c3-ccid-ble, c3-ccid-ble-diag, m5stick, m5stick-plus-lcd, m5stick-ble, m5stick-spp, m5atom, pn7160-listen, or pn7160-rfdark)" >&2
+        echo "error: unknown board: ${BOARD} (expected c3, c3-ccid, c3-ccid-ble, c3-ccid-ble-diag, m5stick, m5stick-plus-lcd, m5stick-ble, m5stick-spp, m5atom, pn7160-listen, pn7160-rfdark, or m5stick-idle)" >&2
         exit 1
         ;;
 esac

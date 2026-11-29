@@ -565,7 +565,8 @@ fn main() {
     any(target_arch = "xtensa", target_arch = "riscv32"),
     feature = "backend-mfrc522",
     not(feature = "wifi-ccid"),
-    not(feature = "wifi-vpcd")
+    not(feature = "wifi-vpcd"),
+    not(feature = "m5stick-idle")
 ))]
 fn main() {
     esp_idf_sys::link_patches();
@@ -992,6 +993,14 @@ fn main() {
 ))]
 fn main() {
     esp32_ccid::pn7160_rfdark::run()
+}
+
+#[cfg(all(
+    any(target_arch = "xtensa", target_arch = "riscv32"),
+    feature = "m5stick-idle"
+))]
+fn main() {
+    esp32_ccid::m5stick_idle::run()
 }
 
 #[cfg(all(
