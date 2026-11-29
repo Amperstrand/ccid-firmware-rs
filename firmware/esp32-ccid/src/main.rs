@@ -996,6 +996,14 @@ fn main() {
 
 #[cfg(all(
     any(target_arch = "xtensa", target_arch = "riscv32"),
+    feature = "m5stick-idle"
+))]
+fn main() {
+    esp32_ccid::m5stick_idle::run()
+}
+
+#[cfg(all(
+    any(target_arch = "xtensa", target_arch = "riscv32"),
     feature = "pn7160-v10raw"
 ))]
 fn main() {

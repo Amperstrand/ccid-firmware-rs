@@ -28,3 +28,17 @@ def test_rfdark_board_entry_resolves():
     assert "--features pn7160-rfdark" in out
     # artifact naming (the OTA/serial push path depends on it)
     assert "esp32-ccid-pn7160-rfdark.bin" in out
+
+
+def test_m5stick_idle_board_entry_resolves():
+    """#547's m5stick half: same dry-run contract for the idle main."""
+    r = subprocess.run(
+        [str(BUILD_SH), "m5stick-idle", "--dry-run"],
+        capture_output=True, text=True, timeout=120)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-400:]
+    assert "board=m5stick-idle" in out
+    assert "target=xtensa-esp32-espidf" in out
+    assert "chip=esp32" in out
+    assert "--features m5stick-idle" in out
+    assert "esp32-ccid-m5stick-idle.bin" in out
