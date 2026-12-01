@@ -1111,6 +1111,17 @@ class EntryPointTests(unittest.TestCase):
               / "partition_table" / "partition-table.bin")
         pt.parent.mkdir(parents=True)
         pt.write_bytes(b"\xeb\xeb\xa7\x00" + b"\0" * 28)
+        # #442 (build.sh, 2026-10-28): a --flash run REFUSES unless a
+        # bootloader.bin is present — app-only flashes leave stale
+        # bootloaders alive. The dry-run therefore needs one to stub, at
+        # the path build.sh looks up (…/build/bootloader.bin). Without it
+        # the dry-run legitimately exits 1 "bootloader.bin not found" and
+        # every test here fails — which is exactly how the nightly read
+        # from 10-28 until 12-01 (silently at first: see the sibling
+        # build.sh fix for the empty-message exit 2).
+        bl = Path(td.name) / triple / profile / "build" / "bootloader.bin"
+        bl.parent.mkdir(parents=True, exist_ok=True)
+        bl.write_bytes(b"\xe9" + b"\0" * 31)
         r = subprocess.run(
             ["bash", str(self.BUILD_SH), board, "--flash",
              "/dev/serial/by-id/dry-run-port", "--dry-run"],

@@ -633,7 +633,12 @@ if [ -n "${FLASH_PORT}" ]; then
     # Location: inside the esp-idf-sys out dir (esp-idf-sys-<hash>/out/
     # build/partition_table/) — the hash dir changes with fingerprints, so
     # resolve by newest match; fall back to the legacy flat path.
-    PART_TABLE="$(ls -t "${TARGET_DIR}/${TRIPLE}"/${PROFILE}/build/esp-idf-sys*/out/build/partition_table/partition-table.bin 2>/dev/null | head -1)"
+    # `|| true` is load-bearing under `set -euo pipefail`: with no match the
+    # failing ls aborts the command substitution (exit 2, nothing on
+    # stderr) before `head` runs and before the fallback below can do its
+    # job. Found by the EntryPointTests dry-runs (stub target dir), which
+    # had been failing the nightly with an empty message.
+    PART_TABLE="$(ls -t "${TARGET_DIR}/${TRIPLE}"/${PROFILE}/build/esp-idf-sys*/out/build/partition_table/partition-table.bin 2>/dev/null | head -1 || true)"
     if [ -z "${PART_TABLE}" ]; then
         PART_TABLE="${TARGET_DIR}/${TRIPLE}/${PROFILE}/build/partition-table.bin"
     fi
@@ -645,7 +650,7 @@ if [ -n "${FLASH_PORT}" ]; then
     # Bench-proven 2026-10-23: adding 0x1000 made the wire boot check
     # pass. Idempotent; resolve by newest esp-idf-sys build like the
     # partition table.
-    BOOTLOADER_BIN="$(ls -t "${TARGET_DIR}/${TRIPLE}"/${PROFILE}/build/esp-idf-sys*/out/build/bootloader/bootloader.bin 2>/dev/null | head -1)"
+    BOOTLOADER_BIN="$(ls -t "${TARGET_DIR}/${TRIPLE}"/${PROFILE}/build/esp-idf-sys*/out/build/bootloader/bootloader.bin 2>/dev/null | head -1 || true)"
     if [ -z "${BOOTLOADER_BIN}" ]; then
         BOOTLOADER_BIN="${TARGET_DIR}/${TRIPLE}/${PROFILE}/build/bootloader.bin"
     fi
