@@ -1193,7 +1193,9 @@ jobs:
       - name: Install pcscd + libccid + pyscard
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pcscd libccid python3-dev build-essential
+          sudo apt-get install -y --no-install-recommends \
+            pcscd libpcsclite-dev libpcsclite1 libccid \
+            python3-dev build-essential
           pip install pyscard pyserial pytest pytest-timeout
       # The pcscd-level tests only run where /usr/sbin/pcscd and the
       # libccidtwin driver exist; assert they are present so this tier
