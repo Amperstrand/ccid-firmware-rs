@@ -1215,17 +1215,32 @@ jobs:
       # expected here (no JDK bridge) and are allowed through.
       - name: The pcscd-level tests actually ran
         run: |
+          # Summary line shapes: "49 passed, 15 skipped in ..", or
+          # "3 failed, 46 passed, 15 skipped in .." when something broke.
+          # Match "passed" anywhere in the line, not at its start: an
+          # anchored pattern reads 0 on a red run and hides the real
+          # failure behind a misleading "only 0 tests passed".
+          summary=$(grep -E '[0-9]+ passed' pcscd-tier.log | tail -1 || true)
+          ran=$(echo "$summary" | grep -oE '[0-9]+ passed' | grep -oE '^[0-9]+' || echo 0)
+          failed=$(echo "$summary" | grep -oE '[0-9]+ failed' | grep -oE '^[0-9]+' || echo 0)
           pcscd_skips=$(grep -E '^SKIPPED' pcscd-tier.log | grep -ciE 'pcscd|pyscard|smartcard|libccidtwin' || true)
-          ran=$(grep -E '^[0-9]+ passed' pcscd-tier.log | grep -oE '^[0-9]+' || echo 0)
-          echo "pcscd-reason skips: $pcscd_skips ; passed: $ran"
+          echo "passed: $ran ; failed: $failed ; pcscd-reason skips: $pcscd_skips"
+          # Report every problem, then fail once — the first red run of
+          # this job printed one misleading line and hid the rest.
+          bad=0
+          if [ "$failed" != "0" ]; then
+            echo "::error::$failed test(s) FAILED in the pcscd tier (see tracebacks above)"
+            bad=1
+          fi
           if [ "$pcscd_skips" != "0" ]; then
-            echo "::error::$pcscd_skips test(s) skipped for a pcscd/pyscard reason — this tier is not exercising pcscd (see -rs output above)"
-            exit 1
+            echo "::error::$pcscd_skips test(s) skipped for a pcscd/pyscard reason — this tier is not exercising pcscd"
+            bad=1
           fi
           if [ "$ran" -lt 48 ]; then
             echo "::error::only $ran tests passed; the pcscd tier should run more than the pyserial tier's 46"
-            exit 1
+            bad=1
           fi
+          [ "$bad" = "0" ]
 
   ci-ok:
     # Required-check aggregator for branch protection: tier-gated legs skip

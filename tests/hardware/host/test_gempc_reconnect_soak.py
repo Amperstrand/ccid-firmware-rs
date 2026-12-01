@@ -7,8 +7,6 @@ regression: N connect/transmit/disconnect cycles + one mid-soak pcscd
 restart, asserting every cycle completes and latency never degrades
 (the deafness signature = failures or escalating ms).
 """
-import os
-import shutil
 import subprocess
 import sys
 import time
@@ -17,11 +15,12 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("smartcard")
-if not (shutil.which("/usr/sbin/pcscd") or shutil.which("pcscd")):
-    pytest.skip("pcscd not installed", allow_module_level=True)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lane_pcscd  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-SOCK = "/run/pcscd-lane-gempc-soak.sock"
+if not lane_pcscd.pcscd_available():
+    pytest.skip("pcscd / libscd / libccidtwin not installed", allow_module_level=True)
+
 CYCLES = 30
 RESTART_AT = CYCLES // 2
 
@@ -41,67 +40,24 @@ print(int((time.time() - t0) * 1000))
 
 @pytest.mark.timeout(240)
 def test_reconnect_soak_with_pcscd_restart(tmp_path):
-    sim = act = None
     latencies = []
-    try:
-        sim = subprocess.Popen(
-            [sys.executable, str(HERE / "gempc_sim.py"),
-             "--respond", "9000"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        port = sim.stdout.readline().decode().strip()
-        conf = tmp_path / "conf"
-        conf.mkdir()
-        (conf / "r").write_text(
-            f'FRIENDLYNAME "GemPC Twin SIM (gempc_sim)"\n'
-            f"DEVICENAME {port}:GemPCTwin\n"
-            f"LIBPATH /usr/lib/pcsc/drivers/serial/libccidtwin.so\n")
-
-        def start():
-            try:
-                os.unlink(SOCK)
-            except FileNotFoundError:
-                pass
-            return subprocess.Popen(
-                ["systemd-socket-activate", "-l", SOCK, "--",
-                 "/usr/sbin/pcscd", "--foreground", "-c", str(conf)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-        act = start()
-        time.sleep(1.5)
-        env = dict(os.environ, PCSCLITE_CSOCK_NAME=SOCK)
-
+    with lane_pcscd.LanePcscd(tmp_path, "--respond", "9000") as lane:
+        env = lane.env()
         for i in range(CYCLES):
             if i == RESTART_AT:
-                act.terminate()
-                act.wait(timeout=10)
-                act = start()
-                time.sleep(1.5)
+                # Restart the DAEMON behind the same socket: the lane
+                # helper owns it, so stop the old instance by its pid
+                # via a fresh helper cycle is overkill — kill by socket.
+                lane.restart_daemon()
+                time.sleep(1.0)
             r = subprocess.run([sys.executable, "-c", CLIENT], env=env,
                                capture_output=True, text=True, timeout=60)
             assert r.returncode == 0, (
                 f"cycle {i} failed: {r.stderr[-200:]!r}")
             latencies.append(int(r.stdout.strip().splitlines()[-1]))
 
-        # No failures + no degradation: the post-restart band may be
-        # briefly higher (pcscd cold start) but must settle; assert the
-        # LAST quarter is not systematically slower than the first.
-        first = sum(latencies[: CYCLES // 4]) / (CYCLES // 4)
-        last = sum(latencies[-(CYCLES // 4):]) / (CYCLES // 4)
-        assert last < first * 2 + 200, (
-            f"latency degraded: first~{first:.0f}ms last~{last:.0f}ms "
-            f"all={latencies}")
-    finally:
-        for p in (sim, act):
-            if p:
-                try:
-                    p.terminate()
-                except ProcessLookupError:
-                    pass
-        time.sleep(0.3)
-        for p in (sim, act):
-            if p:
-                p.kill()
-        try:
-            os.unlink(SOCK)
-        except FileNotFoundError:
-            pass
+    first = sum(latencies[: CYCLES // 4]) / (CYCLES // 4)
+    last = sum(latencies[-(CYCLES // 4):]) / (CYCLES // 4)
+    assert last < first * 2 + 200, (
+        f"latency degraded: first~{first:.0f}ms last~{last:.0f}ms "
+        f"all={latencies}")

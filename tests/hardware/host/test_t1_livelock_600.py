@@ -17,54 +17,28 @@ changes), this flips and tells us.
 Host-only (needs pcscd + libccidtwin + pyscard — the bench/virtual-card
 CI class); skipped anywhere those are absent.
 """
-import os
-import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("smartcard")
-if not shutil.which("/usr/sbin/pcscd") and not shutil.which("pcscd"):
-    pytest.skip("pcscd not installed", allow_module_level=True)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lane_pcscd  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
-SOCK = "/run/pcscd-lane-gempc-600.sock"
+if not lane_pcscd.pcscd_available():
+    pytest.skip("pcscd / libccidtwin not installed", allow_module_level=True)
+
 CLIENT_TIMEOUT_S = 8  # far below the observed >120 s hang; the point
                       # is that NO fast error path exists
 
 
-@pytest.mark.timeout(120)
 def test_chain_abort_livelock_is_bounded_by_harness_not_pcscd(tmp_path):
-    sim = subprocess.Popen(
-        [sys.executable, str(HERE / "gempc_sim.py"),
-         "--t1-adversary", "chain-abort"],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    act = None
-    try:
-        port = sim.stdout.readline().decode().strip()
-        assert port.startswith("/dev/pts/"), port
-        conf = tmp_path / "conf"
-        conf.mkdir()
-        (conf / "r").write_text(
-            f'FRIENDLYNAME "GemPC Twin SIM (gempc_sim)"\n'
-            f"DEVICENAME {port}:GemPCTwin\n"
-            f"LIBPATH /usr/lib/pcsc/drivers/serial/libccidtwin.so\n")
+    with lane_pcscd.LanePcscd(tmp_path, "--t1-adversary", "chain-abort") as lane:
         try:
-            os.unlink(SOCK)
-        except FileNotFoundError:
-            pass
-        act = subprocess.Popen(
-            ["systemd-socket-activate", "-l", SOCK, "--",
-             "/usr/sbin/pcscd", "--foreground", "-c", str(conf)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.5)
-        env = dict(os.environ, PCSCLITE_CSOCK_NAME=SOCK)
-        r = subprocess.run(
-            [sys.executable, "-c", """
+            r = subprocess.run(
+                [sys.executable, "-c", """
 from smartcard.System import readers
 rs = readers()
 assert rs, "no readers"
@@ -73,25 +47,13 @@ conn.connect()
 d, s1, s2 = conn.transmit(list(bytes.fromhex("00A4040008A000000151000000")))
 print(f"COMPLETED {s1:02X}{s2:02X}")
 """],
-            env=env, capture_output=True, text=True,
-            timeout=CLIENT_TIMEOUT_S)
-        # If we get here the transmit COMPLETED — upstream behavior
-        # changed: re-verify the mechanism and update #600.
-        assert False, (
-            "transmit completed under chain-abort (stdout: "
-            f"{r.stdout.strip()!r}) — the livelock signature is GONE; "
-            "re-check proto-t1.c and update issue #600")
-    except subprocess.TimeoutExpired:
-        pass  # the documented signature: hang, bounded only by us
-    finally:
-        for p in (sim, act):
-            if p:
-                p.terminate()
-        time.sleep(0.3)
-        for p in (sim, act):
-            if p:
-                p.kill()
-        try:
-            os.unlink(SOCK)
-        except FileNotFoundError:
-            pass
+                env=lane.env(), capture_output=True, text=True,
+                timeout=CLIENT_TIMEOUT_S)
+            # If we get here the transmit COMPLETED — upstream behavior
+            # changed: re-verify the mechanism and update #600.
+            pytest.fail(
+                "transmit completed under chain-abort (stdout: "
+                f"{r.stdout.strip()!r}) — the livelock signature is GONE; "
+                "re-check proto-t1.c and update issue #600")
+        except subprocess.TimeoutExpired:
+            pass  # the documented signature: hang, bounded only by us
