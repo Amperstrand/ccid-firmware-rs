@@ -24,6 +24,22 @@ libccid 1.5.5:
 So the fix's premise is half right: the host does notice the change
 event, but noticing is not recovering.
 
+A SECOND model was then tried as a candidate firmware fix: on death,
+report the card ABSENT until a status poll has seen it, then present
+again — a clean removal + reinsertion (the 'absent-then-present' mode).
+Result:
+
+  * the reader is fully revived AND the host takes the whole power-on
+    path: IccPowerOn -> ATR -> SetParameters -> PPS all succeed
+    (test_clean_reinsertion_revives_the_reader);
+  * the host STILL does not restore service to the application
+    (test_clean_reinsertion_still_does_not_restore_service).
+
+So "pcscd never re-powers the card" is true of the firmware's demote
+model but NOT of a clean reinsertion — and it does not matter: service
+is not restored either way. Whatever keeps #444 alive on the host is
+downstream of everything the firmware controls.
+
 WHAT THIS DOES NOT SHOW: that the bench m5stick behaves exactly like
 this model. It shows what the HOST does when a reader behaves the way
 the firmware's source says it does. The bench check that would confirm
@@ -100,10 +116,11 @@ def _fresh_connect_failed(result):
                if "FRESH" in k or "fresh" in k)
 
 
-def _run(mode):
-    with lane_pcscd.LanePcscd(Path("/tmp/opencode/c444"),
-                              "--respond", "9000",
-                              "--session-dies-after", "2") as lane:
+def _run(mode, *extra_sim_args, capture=None):
+    args = ["--respond", "9000", "--session-dies-after", "2", *extra_sim_args]
+    if capture:
+        args += ["--capture", str(capture)]
+    with lane_pcscd.LanePcscd(Path("/tmp/opencode/c444"), *args) as lane:
         r = subprocess.run(
             [sys.executable, "-c", f"MODE = {mode}\n" + CLIENT],
             env=lane.env(), capture_output=True, text=True, timeout=90)
@@ -162,3 +179,59 @@ def test_no_reconnect_mode_recovers(mode):
     assert result["e2"] == "OK", (MODES[mode], result)
     assert result["tx-after-reconnect"].startswith("FAIL"), (MODES[mode], result)
     assert _fresh_connect_failed(result), (MODES[mode], result)
+
+
+def _wire(capture):
+    import json
+    return [json.loads(l) for l in Path(capture).read_text().splitlines() if l.strip()]
+
+
+def _msg(event):
+    b = bytes.fromhex(event["data"])
+    return b[2], b[9]            # (CCID message type, bStatus)
+
+
+@pytest.mark.timeout(120)
+def test_clean_reinsertion_revives_the_reader(tmp_path):
+    """The 'absent-then-present' model: a real removal + reinsertion.
+    The reader comes back AND the host completes the full power-on
+    path. (An earlier version ended the flap on the first command, which
+    was a transmit — pcscd never observed the removal, and the result
+    was inconclusive. The flap now lasts until a STATUS POLL sees it.)"""
+    cap = tmp_path / "wire.jsonl"
+    _run(0, "--on-death", "absent-then-present", capture=cap)
+    wire = [e for e in _wire(cap) if e.get("event") in ("rx", "tx")]
+    absent_at = next(i for i, e in enumerate(wire)
+                     if e["event"] == "tx" and (_msg(e)[1] & 3) == 2)
+    assert any(e["event"] == "rx" and _msg(e)[0] == 0x65 for e in wire[:absent_at]), \
+        "no status poll preceded the ABSENT answer"
+    after = wire[absent_at + 1:]
+    # host re-powered the card ...
+    power = [i for i, e in enumerate(after) if e["event"] == "rx" and _msg(e)[0] == 0x62]
+    assert power, "host never sent IccPowerOn after the card returned"
+    # ... the reader answered with a live ATR and 'active' ...
+    first = power[0]
+    reply = after[first + 1]
+    assert reply["event"] == "tx" and _msg(reply)[0] == 0x80
+    assert (_msg(reply)[1] & 3) == 0                      # active
+    assert bytes.fromhex(reply["data"])[12:].startswith(bytes.fromhex("3b858131fe45"))
+    # ... and negotiation proceeded (SetParameters answered 0x82). Look
+    # over the whole remainder of the capture: pcscd may issue more than
+    # one IccPowerOn (it sends two here before SetParameters), so a short
+    # window after the first one can end before the reply. (A 6-frame
+    # window did exactly that and failed on a correct result.)
+    assert any(e["event"] == "tx" and _msg(e)[0] == 0x82 for e in after), \
+        "no SetParameters reply after re-power"
+    # The reader's answer to the LAST re-power is the live one.
+    last = power[-1]
+    final_reply = after[last + 1]
+    assert _msg(final_reply)[0] == 0x80 and (_msg(final_reply)[1] & 3) == 0
+
+
+@pytest.mark.timeout(120)
+def test_clean_reinsertion_still_does_not_restore_service():
+    """... and yet the application still cannot talk to the card."""
+    result = _run(0, "--on-death", "absent-then-present")
+    assert result["e2"] == "OK", result
+    assert result["tx-after-reconnect"].startswith("FAIL"), result
+    assert _fresh_connect_failed(result), result
