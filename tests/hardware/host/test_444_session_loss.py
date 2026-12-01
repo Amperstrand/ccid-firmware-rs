@@ -235,3 +235,98 @@ def test_clean_reinsertion_still_does_not_restore_service():
     assert result["e2"] == "OK", result
     assert result["tx-after-reconnect"].startswith("FAIL"), result
     assert _fresh_connect_failed(result), result
+
+
+# --- the PC/SC-prescribed reaction ---------------------------------------------
+
+_GSC_CLIENT = r"""
+import time
+from smartcard.System import readers
+from smartcard.Exceptions import CardConnectionException, NoCardException
+from smartcard.scard import (SCARD_S_SUCCESS, SCARD_SCOPE_USER, SCARD_STATE_EMPTY,
+                            SCARD_STATE_PRESENT, SCARD_STATE_UNAWARE,
+                            SCardEstablishContext, SCardGetStatusChange,
+                            SCardReleaseContext)
+SEL = list(bytes.fromhex("00A4040007D276000085010100"))
+r = readers()[0]; name = str(r); out = []
+def try_fresh():
+    try:
+        c = r.createConnection(); c.connect(); c.transmit(SEL); c.disconnect(); return True
+    except (CardConnectionException, NoCardException):
+        return False
+c = r.createConnection(); c.connect()
+for _ in range(2): c.transmit(SEL)           # the session dies after this
+# NO pause here. pcscd's own poll notices the loss ~0.4 s later and the
+# state is back to PRESENT by ~0.8 s; a 1 s sleep slept straight through
+# the event and then waited for a change that had already happened.
+h, hctx = SCardEstablishContext(SCARD_SCOPE_USER)
+h, cur = SCardGetStatusChange(hctx, 0, [(name, SCARD_STATE_UNAWARE)])
+before = cur[0][1]
+# pcscd's background poll finds the loss on its own within ~0.4 s and
+# the state returns to PRESENT at ~0.8 s (measured, application passive).
+# That EMPTY state lasts ~0.4 s — polling it can step straight over it
+# (a 500 ms poll did, twice). So use the blocking call for what it is
+# for: ask pcscd to wake us ON THE NEXT CHANGE from the current state.
+# A 5 s timeout is the bound; the event itself arrives in well under a
+# second when the application leaves the reader alone.
+h, nxt = SCardGetStatusChange(hctx, 5000, [(name, before)])
+event = nxt[0][1] if h == SCARD_S_SUCCESS else None
+# then keep polling, trying a fresh connection every time it says PRESENT
+states, attempts, ok_at = [], 0, None
+st = event if event is not None else before
+t0 = time.time()
+while time.time() - t0 < WINDOW_S and ok_at is None:
+    h, cur = SCardGetStatusChange(hctx, 250, [(name, st)])
+    st = cur[0][1]
+    tag = "EMPTY" if st & SCARD_STATE_EMPTY else ("PRESENT" if st & SCARD_STATE_PRESENT else "?")
+    if not states or states[-1] != tag: states.append(tag)
+    if tag == "PRESENT":
+        attempts += 1
+        if try_fresh(): ok_at = round(time.time() - t0, 2)
+SCardReleaseContext(hctx)
+print("|".join([f"state_before={'PRESENT' if before & SCARD_STATE_PRESENT else 'other'}",
+              f"event={'EMPTY' if event is not None and event & SCARD_STATE_EMPTY else event}",
+              "states=" + ">".join(states), f"attempts={attempts}", f"recovered_at={ok_at}"]))
+"""
+
+
+def _run_gsc(window_s=12, wait_s=8):
+    with lane_pcscd.LanePcscd(Path("/tmp/opencode/c444g"), "--respond", "9000",
+                              "--session-dies-after", "2") as lane:
+        r = subprocess.run([sys.executable, "-c",
+                            f"WAIT_S = {wait_s}\nWINDOW_S = {window_s}\n" + _GSC_CLIENT],
+                           env=lane.env(), capture_output=True, text=True, timeout=90)
+    assert r.returncode == 0, r.stderr[-400:]
+    return dict(item.split("=", 1) for item in r.stdout.strip().split("|"))
+
+
+@pytest.mark.timeout(120)
+def test_event_driven_redetection_does_not_recover_either():
+    """This rules out 'the application just has to react correctly'.
+
+    It does the PC/SC-prescribed thing: block in SCardGetStatusChange for
+    the state change, observe EMPTY, then open a fresh connection. And it
+    keeps trying for the whole window: a new connection every time pcscd
+    reports the card PRESENT.
+
+    What happens (deterministic here): pcscd's own poll notices the
+    loss ~0.4 s after the session dies; the state comes back as PRESENT
+    ~0.4 s after that; the connection made then FAILS; and pcscd goes to
+    EMPTY and stays there. The card is offered exactly once, the offer
+    does not work, and it is not renewed.
+
+    So reader state and the ability to serve a connection come apart,
+    and nothing the application does reconciles them. Two earlier
+    versions of this test missed all of this for reasons worth keeping:
+    a 1 s sleep before waiting slept straight through the ~0.8 s event,
+    and 500 ms polls stepped over the ~0.4 s EMPTY state (twice)."""
+    r = _run_gsc()
+    assert r["state_before"] == "PRESENT", r
+    assert r["event"] == "EMPTY", r                 # pcscd saw the card go
+    assert "PRESENT" in r["states"].split(">"), r  # ...and come back
+    assert int(r["attempts"]) >= 1, r              # we did try while present
+    assert r["recovered_at"] == "None", r           # and it never worked
+    # Observed shape, 4/4 runs: EMPTY > PRESENT > EMPTY. The card is
+    # reported present ONCE, briefly; the fresh connection made in that
+    # moment fails, and pcscd then settles on EMPTY and stays there.
+    assert r["states"].split(">")[-1] == "EMPTY", r
