@@ -70,7 +70,7 @@ def frame(msg_type: int, seq: int, data: bytes = b"", ctrl: int = CTRL_ACK,
                     (len(data) >> 16) & 0xFF, (len(data) >> 24) & 0xFF,
                     0, seq, bstatus, berror, bspecific])
     body = bytes([SYNC, ctrl]) + header + data
-    return body + bytes([lrc(body) if lrc_override is None else lrc_override])
+    return body + bytes([(lrc(body) ^ 0xFF) if lrc_override is None else lrc_override])
 
 
 def parse_frames(buf: bytes):
