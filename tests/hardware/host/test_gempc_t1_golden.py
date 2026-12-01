@@ -85,18 +85,31 @@ SCENARIOS = [
 ]
 
 
+_REGEN = {"done": False, "cargo_ran": False}
+
+
 def _regenerate_from_rust():
     """Re-derive the corpus from the Rust endpoint as it is in THIS tree.
 
     The committed `t1_golden.txt` is only a snapshot. If someone changes
     `t1.rs` without regenerating, a test that read the file would compare
     the twin against stale firmware and pass. So the source of truth is
-    always a fresh run of the Rust test; the committed file exists so the
-    comparison also works where cargo is unavailable (and so the diff is
-    reviewable).
+    a fresh run of the Rust test whenever cargo is available; the
+    committed file is the fallback for environments with no Rust.
+
+    Failure policy — this matters because the test is a CI gate:
+      - cargo ABSENT            -> fall back to the committed snapshot.
+      - cargo PRESENT, run FAILS -> HARD FAIL. A dumper that does not
+        compile or panics means the firmware endpoint cannot be
+        exercised; comparing the twin against a stale file would turn a
+        broken firmware change into a green gate.
+    Runs once per pytest session (14 scenarios share the result).
     """
     import shutil
     import subprocess
+    if _REGEN["done"]:
+        return _REGEN["cargo_ran"]
+    _REGEN["done"] = True
     if not shutil.which("cargo"):
         return None
     repo = HERE.parents[2]
@@ -105,7 +118,15 @@ def _regenerate_from_rust():
          "--target", "x86_64-unknown-linux-gnu", "emit_golden",
          "--quiet"],
         cwd=repo, capture_output=True, text=True, timeout=900)
-    return r.returncode == 0
+    if r.returncode != 0:
+        pytest.fail(
+            "the Rust golden dumper failed, so the twin cannot be checked "
+            f"against the current firmware (exit {r.returncode}).\n"
+            "This is a build/test failure in crates/ccid-service, not a "
+            "twin mismatch. Fix it first.\n"
+            f"--- stderr (tail) ---\n{r.stderr[-1500:]}")
+    _REGEN["cargo_ran"] = True
+    return True
 
 
 def load_golden():
@@ -114,19 +135,16 @@ def load_golden():
         f"{GOLDEN.name} is missing — run `cargo test -p ccid-service "
         "emit_golden` to generate it from the real endpoint")
     out = {}
-    stale = None
-    if regenerated is False:
-        stale = True
     for line in GOLDEN.read_text().splitlines():
         if not line.strip():
             continue
         parts = line.split(";")
         out[parts[0]] = [p for p in parts[1:] if p]
-    if stale:
+    if regenerated is None:
         import warnings
-        warnings.warn("could not re-run the Rust dumper; comparing the "
-                      "twin against the COMMITTED t1_golden.txt, which "
-                      "may be stale", stacklevel=2)
+        warnings.warn("cargo is not available; comparing the twin against "
+                      "the COMMITTED t1_golden.txt, which may be stale",
+                      stacklevel=2)
     return out
 
 
