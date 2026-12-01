@@ -90,11 +90,13 @@ jobs:
       # when the PR diff touches ANY family path set, regardless of
       # label. Distinguishes "unlabeled but family-touching" (ci-ok must
       # fail) from "no family paths" (green, no label needed).
-      pr-family-touched: ${{ github.event_name == 'pull_request' && (steps.filter.outputs.stm32 == 'true' || steps.filter.outputs.esp32 == 'true' || steps.filter.outputs.lint == 'true') && 'true' || 'false' }}
+      pr-family-touched: ${{ github.event_name == 'pull_request' && (steps.filter.outputs.stm32 == 'true' || steps.filter.outputs.esp32 == 'true' || steps.filter.outputs.lint == 'true' || steps.filter.outputs.virtual == 'true') && 'true' || 'false' }}
       # specquotes job family (owner directive 2026-11-03): quote drift
       # gate + coverage self-audit fire on spec/quote-source changes
       # even when no Rust source moved (reference bumps, config edits).
       spec: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'true' || (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run')) && 'false' || steps.filter.outputs.spec }}
+      # virtual stack family — same #366 label gate as the others.
+      virtual: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'true' || (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-run')) && 'false' || steps.filter.outputs.virtual }}
     steps:
       - uses: actions/checkout@v5
         if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
@@ -151,6 +153,21 @@ jobs:
               - 'host-tools/**/*.py'
               - 'scripts/**'
               - 'ruff.toml'
+            # Virtual test stack (2026-12-01): the zero-hardware serial-CCID
+            # surface — GemPC simulator, T=1 twin + its golden corpus, the
+            # battery-on-sim, the wire oracle. `crates/ccid-service/
+            # src/t1.rs` is listed because the golden corpus is EMITTED BY
+            # that file: a firmware change to the T=1 endpoint must re-run
+            # the corpus even when no Python moved.
+            virtual:
+              - 'tests/hardware/host/**'
+              - 'tests/hardware/nfc/conformance_battery.py'
+              - 'tests/hardware/nfc/conformance_sim.py'
+              - 'tests/hardware/nfc/vpicc_table.py'
+              - 'tests/hardware/nfc/fwt_arm_probe.py'
+              - 'crates/ccid-service/src/t1.rs'
+              - 'crates/ccid-transport-serial/**'
+              - '.github/workflows/ci.yml'
             spec:
               - 'specquotes.toml'
               - 'reference/**'
@@ -1118,6 +1135,113 @@ jobs:
       - name: Clippy (ccid-service serving kernel, zero warnings)
         run: cargo clippy -p ccid-service --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
 
+  # ---------------------------------------------------------------------------
+  # Virtual test stack (2026-12-01) — the zero-hardware serial-CCID surface,
+  # gated per PR. Before this, the GemPC simulator, the T=1 twin and its
+  # golden corpus, the battery-on-sim and the wire oracle ran ONLY on the
+  # bench host and in the weekly virtual-card lane. That let two real
+  # defects sit in merged code for weeks (the twin diverged from the
+  # firmware in 4 of 13 scenarios with all of its tests green).
+  #
+  # Measured on the bench at the tree this gate landed in:
+  #   pyserial-only env        -> 46 pass / 18 skip  (15 = vJavaCard,
+  #                               which needs a built JDK bridge; 3 = the
+  #                               pcscd-level tests below)
+  #   + pcscd + pyscard        -> 49 pass / 15 skip
+  # (Counts move as tests are added; the split is what the two tiers
+  # exist for.)
+  # So two tiers: `virtual-stack` (cheap, every family PR) and
+  # `virtual-stack-pcscd` (adds pcscd so the lane-e2e / soak / livelock /
+  # #551-desync tests run on a hosted runner instead of bench-only).
+  # ---------------------------------------------------------------------------
+  virtual-stack:
+    needs: changes
+    if: needs.changes.outputs.virtual == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # No pcscd, no pyscard: this is the minimal env on purpose — the
+      # tests that need more must SKIP here (and run in the -pcscd tier),
+      # never error.
+      - name: Install pyserial + pytest
+        run: pip install pyserial pytest pytest-timeout
+      - name: Host test suite (pyserial tier)
+        run: python3 -m pytest tests/hardware/host/ -q -rs --timeout=300
+      - name: Battery on the simulator (case table + fuzz + soak)
+        run: |
+          python3 tests/hardware/nfc/conformance_sim.py | tee battery.log
+          grep -q "SIM BATTERY VERDICT: PASS" battery.log \
+            || { echo "::error::sim battery did not PASS"; exit 1; }
+
+  virtual-stack-pcscd:
+    needs: changes
+    if: needs.changes.outputs.virtual == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # pcscd + the GemPC Twin serial driver are stock Ubuntu packages;
+      # the lane instances are started per test via systemd-socket-activate
+      # (never the system pcscd).
+      - name: Install pcscd + libccid + pyscard
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pcscd libpcsclite-dev libpcsclite1 libccid \
+            python3-dev build-essential
+          pip install pyscard pyserial pytest pytest-timeout
+      # The pcscd-level tests only run where /usr/sbin/pcscd and the
+      # libccidtwin driver exist; assert they are present so this tier
+      # cannot silently degrade into a copy of the cheap one.
+      - name: Assert the pcscd tier is real
+        run: |
+          test -x /usr/sbin/pcscd || { echo "::error::pcscd missing"; exit 1; }
+          ls /usr/lib/pcsc/drivers/serial/libccidtwin.so \
+            || { echo "::error::libccidtwin missing — the pcscd tier would skip everything"; exit 1; }
+      - name: Host test suite, reporting skips
+        run: python3 -m pytest tests/hardware/host/ -q -rs --timeout=600 | tee pcscd-tier.log
+      # An all-skipped run is a FALSE green, and this tier's whole reason
+      # to exist is the handful of tests that need pcscd. Do NOT list
+      # those files by name (a file that does not exist yet on main would
+      # error the run for an unrelated reason): instead, fail if ANY test
+      # skipped for the pcscd/pyscard reason. The vJavaCard skips are
+      # expected here (no JDK bridge) and are allowed through.
+      - name: The pcscd-level tests actually ran
+        run: |
+          # Summary line shapes: "49 passed, 15 skipped in ..", or
+          # "3 failed, 46 passed, 15 skipped in .." when something broke.
+          # Match "passed" anywhere in the line, not at its start: an
+          # anchored pattern reads 0 on a red run and hides the real
+          # failure behind a misleading "only 0 tests passed".
+          summary=$(grep -E '[0-9]+ passed' pcscd-tier.log | tail -1 || true)
+          ran=$(echo "$summary" | grep -oE '[0-9]+ passed' | grep -oE '^[0-9]+' || echo 0)
+          failed=$(echo "$summary" | grep -oE '[0-9]+ failed' | grep -oE '^[0-9]+' || echo 0)
+          pcscd_skips=$(grep -E '^SKIPPED' pcscd-tier.log | grep -ciE 'pcscd|pyscard|smartcard|libccidtwin' || true)
+          echo "passed: $ran ; failed: $failed ; pcscd-reason skips: $pcscd_skips"
+          # Report every problem, then fail once — the first red run of
+          # this job printed one misleading line and hid the rest.
+          bad=0
+          if [ "$failed" != "0" ]; then
+            echo "::error::$failed test(s) FAILED in the pcscd tier (see tracebacks above)"
+            bad=1
+          fi
+          if [ "$pcscd_skips" != "0" ]; then
+            echo "::error::$pcscd_skips test(s) skipped for a pcscd/pyscard reason — this tier is not exercising pcscd"
+            bad=1
+          fi
+          if [ "$ran" -lt 48 ]; then
+            echo "::error::only $ran tests passed; the pcscd tier should run more than the pyserial tier's 46"
+            bad=1
+          fi
+          [ "$bad" = "0" ]
+
   ci-ok:
     # Required-check aggregator for branch protection: tier-gated legs skip
     # as SUCCESS (job-level if), so this one stable job name — not the
@@ -1143,6 +1267,8 @@ jobs:
       - esp32-build
       - esp32-host-test
       - crates-lint
+      - virtual-stack
+      - virtual-stack-pcscd
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
