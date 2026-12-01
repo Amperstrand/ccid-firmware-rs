@@ -33,24 +33,19 @@ The bench check is one line: the pcscd journal's "ReadSerial() Got
 
 Host-only; skips where pcscd / libccidtwin / pyscard are absent.
 """
-import os
-import shutil
-import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("smartcard")
-if not (shutil.which("/usr/sbin/pcscd") or shutil.which("pcscd")):
-    pytest.skip("pcscd not installed", allow_module_level=True)
-if not Path("/usr/lib/pcsc/drivers/serial/libccidtwin.so").exists():
-    pytest.skip("libccidtwin not installed", allow_module_level=True)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lane_pcscd  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-SOCK = "/run/pcscd-lane-551.sock"
+if not lane_pcscd.pcscd_available():
+    pytest.skip("pcscd / libccidtwin not installed", allow_module_level=True)
+
 ATR_551 = "3b858131fe458073c8211084"
 
 CLIENT = """
@@ -66,59 +61,22 @@ for i in range(%d):
 """
 
 
-def _session(sim_args, connects):
+def _session(tmp_path, sim_args, connects):
     """Run a lane pcscd against the sim with `sim_args`; return the
     per-connect outcome lines from a real pyscard client."""
-    sim = act = None
-    try:
-        sim = subprocess.Popen(
-            [sys.executable, str(HERE / "gempc_sim.py"), "--respond", "9000",
-             *sim_args],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        port = sim.stdout.readline().decode().strip()
-        conf = Path("/tmp/opencode/conf-551")
-        conf.mkdir(parents=True, exist_ok=True)
-        (conf / "r").write_text(
-            f'FRIENDLYNAME "GemPC Twin SIM (gempc_sim)"\n'
-            f"DEVICENAME {port}:GemPCTwin\n"
-            f"LIBPATH /usr/lib/pcsc/drivers/serial/libccidtwin.so\n")
-        try:
-            os.unlink(SOCK)
-        except FileNotFoundError:
-            pass
-        act = subprocess.Popen(
-            ["systemd-socket-activate", "-l", SOCK, "--",
-             "/usr/sbin/pcscd", "--foreground", "-c", str(conf)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.5)
-        env = dict(os.environ, PCSCLITE_CSOCK_NAME=SOCK)
+    with lane_pcscd.LanePcscd(tmp_path, *sim_args) as lane:
         r = subprocess.run([sys.executable, "-c", CLIENT % connects],
-                           env=env, capture_output=True, text=True,
+                           env=lane.env(), capture_output=True, text=True,
                            timeout=90)
         return [l for l in r.stdout.splitlines() if l.strip()]
-    finally:
-        for p in (sim, act):
-            if p:
-                try:
-                    p.send_signal(signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-        time.sleep(0.3)
-        for p in (sim, act):
-            if p:
-                p.kill()
-        try:
-            os.unlink(SOCK)
-        except FileNotFoundError:
-            pass
 
 
 @pytest.mark.timeout(180)
-def test_551_one_stray_byte_after_a_good_session_permanently_breaks_connect():
+def test_551_one_stray_byte_after_a_good_session_permanently_breaks_connect(tmp_path):
     # 1 noise byte, injected before the sim's 12th reply: after the first
     # session has completed (open handshake + ATR + exchange + power-off)
     # and the port is reopened for the next connection.
-    lines = _session(["--boot-noise", "1", "--boot-noise-after", "12"], 6)
+    lines = _session(tmp_path, ["--boot-noise", "1", "--boot-noise-after", "12"], 6)
     assert lines, "client produced no output"
     assert lines[0] == f"OK {ATR_551}", lines          # first session fine
     assert all(l.startswith("FAIL") for l in lines[1:]), lines
@@ -126,8 +84,8 @@ def test_551_one_stray_byte_after_a_good_session_permanently_breaks_connect():
 
 
 @pytest.mark.timeout(180)
-def test_551_control_clean_wire_same_atr_keeps_connecting():
+def test_551_control_clean_wire_same_atr_keeps_connecting(tmp_path):
     # The ATR is innocent: with no stray byte the same reader connects
     # every time. (This is what rules out the "T=1 vs this ATR" theory.)
-    lines = _session([], 4)
+    lines = _session(tmp_path, [], 4)
     assert lines == [f"OK {ATR_551}"] * 4, lines
