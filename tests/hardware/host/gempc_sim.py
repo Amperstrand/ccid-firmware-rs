@@ -46,6 +46,12 @@ RDR_DATABLOCK = 0x80
 RDR_SLOTSTATUS = 0x81
 RDR_PARAMETERS = 0x82
 RDR_ESCAPE = 0x83
+# RDR_to_PC_NotifySlotChange — a bare 2-byte sequence, NOT a SYNC-framed
+# CCID message: ccid_serial_server.rs writes it "between echo and
+# response" via notify(), built by build_slot_change_notification()
+# (crates/ccid-transport-serial/src/lib.rs).
+RDR_NOTIFY_SLOT_CHANGE = 0x50
+CARD_PRESENT, CARD_ABSENT = 0x03, 0x02
 
 # bStatus composition (CCID §6.2.2): bmICCStatus[1:0] | bmCommandStatus[7:6]
 ICC_ACTIVE = 0x00
@@ -96,6 +102,12 @@ class GemPcSim:
         # power_on_expect depends on exactly this pre-activation state.
         self.card_active = True   # seated (presence)
         self.card_powered = False  # bmICCStatus: 1 until PowerOn, 0 after
+        # #444 / #513: "the session died but the card is still there".
+        self.die_after = 0          # answered APDUs before the session dies
+        self.session_dead = False   # True once it has
+        self.notify_pending = False  # a bare 0x50 notification is owed
+        self.on_death = "demote"     # see --on-death
+        self.flap_absent = False     # next command is answered "absent"
         self.exchanges = 0
         self.naks = 0
         # pcscd's internal T=1 stack speaks BLOCKS through XfrBlock
@@ -107,22 +119,48 @@ class GemPcSim:
         self.self_marked = self_marked
 
     def _status(self, cmd: int = 0) -> int:
-        if not self.card_active:
+        if not self.card_active or self.flap_absent:
             return ICC_ABSENT | cmd
-        if not self.card_powered:
+        if self.session_dead or not self.card_powered:
             return ICC_INACTIVE | cmd
         return ICC_ACTIVE | cmd
 
-    def _card_answer(self, apdu: bytes) -> bytes:
-        self.exchanges += 1
-        if looks_like_block(apdu):  # T=1 dialect (pcscd path)
-            kind, out = self.t1.feed(apdu)
+    def _card_answer(self, payload: bytes) -> bytes:
+        """Answer one XfrBlock payload. #444 modelling: the RF session dies
+        after the N-th real APDU has been ANSWERED — that APDU's answer goes
+        out as a normal success and only then does the slot demote. T=1
+        control blocks (chain ACKs, S-block replies) are not card exchanges
+        and do not count. (A first cut counted every payload and flipped the
+        state before building the frame, so the "dying" exchange itself was
+        reported as ICC_MUTE — a simulator artefact that made the host fail
+        one exchange too early.)"""
+        if looks_like_block(payload):  # T=1 dialect (pcscd path)
+            kind, out = self.t1.feed(payload)
             if kind == "imm":
-                return out
-            if self.adversary is not None:
-                return self.adversary.answer(out, self._plain_answer(out))
-            return self.t1.card_response(self._plain_answer(out))
-        return self._plain_answer(apdu)
+                return out            # protocol reply; the card was not touched
+            answer = (self.adversary.answer(out, self._plain_answer(out))
+                      if self.adversary is not None
+                      else self.t1.card_response(self._plain_answer(out)))
+        else:
+            answer = self._plain_answer(payload)
+        self.exchanges += 1
+        return answer
+
+    def _note_answered(self) -> None:
+        """Called once the frame built from `_card_answer` is complete."""
+        if self.die_after and self.exchanges >= self.die_after:
+            self.session_dead = True
+            # The firmware emits a slot-change notification on the
+            # active->inactive-without-removal transition (handler.rs sets
+            # card_reset_event; the serial glue turns it into a notify). The
+            # payload says PRESENT — the card is still coupled; it is the
+            # SESSION that died. It is written ahead of the response to the
+            # NEXT command, not pushed on its own (ccid_serial_server.rs).
+            if self.on_death == "absent-then-present":
+                self.flap_absent = True
+            else:
+                self.notify_pending = True
+
 
     def _plain_answer(self, apdu: bytes) -> bytes:
         if self.fixed is not None:
@@ -147,6 +185,17 @@ class GemPcSim:
         """Return the full wire response (frame()'d), or None for silence.
         bStatus/bError/bSpecific ride in the CCID HEADER (frame()'s
         extended args); data carries only ATR / APDU answer / params."""
+        if self.flap_absent:
+            # While "absent": every command gets a bare slot status with no
+            # card. The flap ends only once a STATUS POLL has seen it —
+            # pcscd's state machine acts on polls (its background thread),
+            # not on the transmit that happens to fail first. (Ending it on
+            # the first command let a transmit swallow the whole flap, so
+            # pcscd never observed a removal at all.)
+            resp = frame(RDR_SLOTSTATUS, seq, b"", bstatus=self._status())
+            if msg_type == MSG_GET_SLOT_STATUS:
+                self.flap_absent = False
+            return resp
         if msg_type == MSG_GET_SLOT_STATUS:
             return frame(RDR_SLOTSTATUS, seq, b"", bstatus=self._status())
         if msg_type == MSG_ICC_POWER_ON:
@@ -154,17 +203,28 @@ class GemPcSim:
                 return frame(RDR_SLOTSTATUS, seq, b"",
                              bstatus=self._status(CMD_FAILED))
             self.card_powered = True
+            self.session_dead = False   # a real power-on restores the session
+            self.t1 = T1Endpoint()      # fresh T=1 state for the new session
+            if self.adversary is not None:
+                self.adversary = T1Adversary(self.adversary.name, self.t1)
             return frame(RDR_DATABLOCK, seq, self.atr,
                          bstatus=self._status())
         if msg_type == MSG_ICC_POWER_OFF:
             self.card_powered = False  # present+inactive again (§6.2.2)
             return frame(RDR_SLOTSTATUS, seq, b"", bstatus=self._status())
         if msg_type == MSG_XFR_BLOCK:
+            if self.session_dead:
+                # crates/ccid-core handler.rs: a dead session answers FAILED
+                # with CCID_ERR_ICC_MUTE (0xFE) and relays nothing to the card.
+                return frame(RDR_SLOTSTATUS, seq, b"",
+                             bstatus=self._status(CMD_FAILED), berror=0xFE)
             if not self.card_active or not self.card_powered:
                 return frame(RDR_SLOTSTATUS, seq, b"",
                              bstatus=self._status(CMD_FAILED))
-            return frame(RDR_DATABLOCK, seq, self._card_answer(payload),
-                         bstatus=self._status())
+            answer = self._card_answer(payload)
+            resp = frame(RDR_DATABLOCK, seq, answer, bstatus=self._status())
+            self._note_answered()   # the slot demotes only AFTER this frame
+            return resp
         if msg_type in (PC_GET_PARAMETERS, PC_SET_PARAMETERS,
                         PC_RESET_PARAMETERS):
             return frame(RDR_PARAMETERS, seq, T1_PARAMS,
@@ -248,6 +308,14 @@ def serve(master_fd: int, sim: GemPcSim, once: int = 0,
                     {"event": "rx", "t": time.time(),
                      "data": wire.hex()}) + "\n")
             os.write(master_fd, wire)  # the ECHO (line semantics)
+            if sim.notify_pending:
+                # bare 2 bytes, no SYNC/CTRL/LRC — the firmware's shape
+                os.write(master_fd, bytes([RDR_NOTIFY_SLOT_CHANGE, CARD_PRESENT]))
+                sim.notify_pending = False
+                if capture is not None:
+                    capture.write(json.dumps(
+                        {"event": "ntf", "t": time.time(),
+                         "data": f"{RDR_NOTIFY_SLOT_CHANGE:02x}{CARD_PRESENT:02x}"}) + "\n")
             mt, seq, payload = wire[2], wire[8], wire[12:12 + dlen]
             resp = sim.on_frame(mt, seq, payload)
             replies += 1
@@ -290,6 +358,23 @@ def main(argv=None) -> int:
                     help="#551 repro: emit N bytes of non-frame noise "
                          "(printable boot-banner bytes) once, when the "
                          "host first opens the port — before any reply")
+    ap.add_argument("--session-dies-after", type=int, default=0, metavar="N",
+                    help="#444 repro: after N real APDUs have been ANSWERED "
+                         "the RF session dies while the card stays coupled. "
+                         "Models the firmware's #513 path: the slot demotes to "
+                         "PresentInactive, T=1 is DISARMED, a bare "
+                         "RDR_to_PC_NotifySlotChange (50 03) is sent ahead of "
+                         "the next response, and XfrBlocks fail ICC_MUTE until "
+                         "an IccPowerOn.")
+    ap.add_argument("--on-death", default="demote",
+                    choices=["demote", "absent-then-present"],
+                    help="#444 experiment: what the slot reports after the "
+                         "session dies. 'demote' = the firmware's #513 "
+                         "behaviour (present+inactive, notify 50 03). "
+                         "'absent-then-present' = report the card ABSENT for "
+                         "one host command, then present+inactive again — a "
+                         "clean removal+reinsertion, so pcscd runs its normal "
+                         "insertion path (which includes IccPowerOn).")
     ap.add_argument("--capture", default=None, metavar="FILE",
                     help="JSONL wire capture: every frame in/out with "
                          "timestamps (the #540 wire-oracle harness)")
@@ -305,6 +390,9 @@ def main(argv=None) -> int:
     sim = GemPcSim(bytes.fromhex(args.atr), table, fixed,
                    adversary=args.t1_adversary,
                    self_marked=args.self_marked)
+    sim.die_after = args.session_dies_after
+    sim.on_death = args.on_death
+    sim.die_after = args.session_dies_after
 
     master, slave = pty.openpty()
     print(Path(os.ttyname(slave)), flush=True)  # the reader.conf DEVICENAME
