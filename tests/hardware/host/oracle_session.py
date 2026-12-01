@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE.parent / "nfc"))
 
 from conformance_battery import (  # noqa: E402
     MSG_GET_SLOT_STATUS, MSG_ICC_POWER_OFF, MSG_ICC_POWER_ON,
-    MSG_XFR_BLOCK, frame, parse_frames,
+    MSG_XFR_BLOCK, frame,
 )
 
 SELECT_ISD = bytes.fromhex("00A4040008A000000151000000")
@@ -38,6 +38,34 @@ SEQUENCE = [
 ]
 
 
+def _has_non_echo(buf: bytes, wire: bytes) -> bool:
+    """True once `buf` holds at least one LRC-valid frame that is not
+    byte-for-byte the request we just sent (the line echo)."""
+    return any(f != wire for f in _frames_as_bytes(buf))
+
+
+def _frames_as_bytes(buf: bytes):
+    """Yield each complete LRC-valid frame in `buf` as raw bytes.
+    Same scan as the battery's parse_frames, keeping the bytes."""
+    i = 0
+    while i + 13 <= len(buf):
+        if buf[i] != 0x03:
+            i += 1
+            continue
+        dlen = int.from_bytes(buf[i + 3:i + 7], "little")
+        end = i + 13 + dlen
+        if end > len(buf):
+            break
+        x = 0
+        for b in buf[i:end - 1]:
+            x ^= b
+        if x != buf[end - 1]:
+            i += 1
+            continue
+        yield buf[i:end]
+        i = end
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", required=True,
@@ -47,13 +75,22 @@ def main() -> int:
     args = ap.parse_args()
 
     import serial
-    s = serial.Serial(port=args.port, baudrate=115200, bytesize=8,
+    # SAFE OPENER (AGENTS / the battery's Reader): construct with
+    # port=None, deassert DTR/RTS, THEN open. pyserial's one-argument
+    # constructor opens with DTR asserted — on the m5stick bridge DTR is
+    # wired to the ESP32 RESET line, so that open resets the board
+    # mid-session (the first version of this driver did exactly that).
+    # The try/except is for pty-class transports, which reject the
+    # modem-line ioctls outright.
+    s = serial.Serial(port=None, baudrate=115200, bytesize=8,
                       parity="N", stopbits=2, timeout=0.5)
+    s.port = args.port
     try:
         s.dtr = False
         s.rts = False
     except OSError:
-        pass  # pty-class transports (the battery's documented pattern)
+        pass
+    s.open()
 
     with open(args.capture, "w", buffering=1) as cap:
         cap.write(json.dumps({"event": "session", "port": args.port,
@@ -62,19 +99,25 @@ def main() -> int:
         for name, mt, data in SEQUENCE:
             seq += 1
             wire = frame(mt, seq, data)
+            s.reset_input_buffer()
             s.write(wire)
             cap.write(json.dumps({"event": "rx", "t": time.time(),
                                   "data": wire.hex(),
                                   "step": name}) + "\n")
-            # read the answer (echo included — the sim echoes; the
-            # reader does too per the GemPC line semantics)
+            # Wait for the RESPONSE, not merely for any frame: GemPC
+            # links echo the request, and parse_frames accepts the echo
+            # as a valid frame — breaking on "a frame arrived" can stop
+            # before the answer shows up (echo and response arrive
+            # coalesced on a pty but as separate USB packets on an FTDI
+            # bridge). Keep reading until the buffer holds a frame that
+            # is not byte-identical to what we sent, or the window closes.
             buf = b""
             t0 = time.time()
             while time.time() - t0 < 2.0:
                 n = s.in_waiting
                 if n:
                     buf += s.read(n)
-                    if parse_frames(buf):
+                    if _has_non_echo(buf, wire):
                         break
                 time.sleep(0.02)
             if buf:

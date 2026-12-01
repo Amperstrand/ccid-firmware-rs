@@ -1,17 +1,40 @@
 #!/usr/bin/env python3
-"""#600 regression lock: pcscd T=1 LIVES-LOCKS against chain-abort.
+"""#600 regression lock: pcscd T=1 LIVES-LOCKS against the `chain-abort`
+adversary.
 
 Characterization test (documents upstream behavior, found via
-gempc_sim's adversary): when the card answers an I-block request with
-a chain M-block and replays it forever, pcscd's internal T=1 stack
-never surfaces an error — SCardTransmit hangs indefinitely (mechanism:
-reference/CCID/src/openct/proto-t1.c — the M-block path sends an
-R-block asking for the next piece WITHOUT decrementing `retries`; a
-sequence-correct infinite chain has no ceiling).
+gempc_sim's adversary): with `--t1-adversary chain-abort` the client's
+SCardTransmit never completes — pcscd's T=1 stack loops instead of
+surfacing an error.
 
-This test pins the signature BOUNDED: the client runs under a hard
-harness timeout and we assert the transmit did NOT complete within it
-— if upstream ever fixes the liveness edge (or our endpoint contract
+MECHANISM — corrected 2026-12-01. The first version of this docstring
+(and the source-read posted on #600) said the M-block path "never
+decrements retries, so a sequence-correct infinite chain has no
+ceiling". A wire capture of the actual loop disproves that: the steady
+state contains NO chained M-blocks at all. What loops is an
+UNSOLICITED S(RESYNC response) problem:
+
+  after the endpoint answers the host's S(RESYNC request), its
+  `last_sent` is the RESYNC *response* (`00 E0 00 E0`). The endpoint's
+  R-block path retransmits `last_sent`, so every host R-block is then
+  answered with another unsolicited S(RESYNC response). In
+  proto-t1.c an S-response following an R-block takes the "Rule 7.2"
+  branch (resend the R-block, no retry decrement); when retries do run
+  out, `goto resync` sends S(RESYNC request), the endpoint answers it
+  correctly, and the successful resync RE-ARMS the budgets
+  (`resyncs = 3; retries = t1->retries`). Observed on the wire over
+  10 s: 577 R-blocks (PCB 0x90) each answered by S(RESYNC response)
+  (PCB 0xE0, 769 total), interleaved with 193 S(RESYNC request) +
+  empty-I-block pairs, ~196 frames/s, sequence numbers climbing.
+
+So the unguarded quantity is the successful-resync budget reset, not
+the chain path. (The adversary's name is also a misnomer in the steady
+state: it only sends a real M-block once, before the first resync.)
+
+This test pins the SIGNATURE only — transmit does not complete within
+the harness bound. It does not assert which loop produces it; the
+mechanism above is recorded here and on #600 so nobody re-derives the
+wrong one. If upstream ever fixes the liveness edge (or the endpoint
 changes), this flips and tells us.
 
 Host-only (needs pcscd + libccidtwin + pyscard — the bench/virtual-card

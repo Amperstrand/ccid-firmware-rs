@@ -5,9 +5,14 @@
 //! Semantics (design notes, issue #547):
 //! - brings the transport up far enough to OWN the VEN pad, then holds
 //!   it low: no discovery, no field, I2C dark;
-//! - NEVER marks the OTA image valid (`ota_validity` untouched) — on
-//!   reset the bootloader's rollback returns the serving image: RESET
-//!   IS RF_RESUME;
+//! - NEVER marks the OTA image valid. That makes the bootloader's
+//!   rollback return the serving image on reset ONLY when this image was
+//!   deployed through the OTA path (ota_push.py — esp_ota_begin/end stamp
+//!   the slot ESP_OTA_IMG_NEW; bootloader_utility.c then rolls a
+//!   PENDING_VERIFY slot back at the next boot). A serial/esptool flash at
+//!   0x40000 does NOT touch otadata: the slot stays VALID, the board keeps
+//!   booting this image, and resuming needs the serving image flashed back
+//!   by hand. RESET IS RF_RESUME for OTA deploys only.
 //! - never claims the CCID wire (no serving): console heartbeat is the
 //!   only output, one line a minute, FWID-marked.
 //! Feature: `pn7160-rfdark` (build.sh board `pn7160-rfdark`).
@@ -40,6 +45,6 @@ pub fn run() -> ! {
         tick += 1;
         // One line a minute: presence + state proof for the bench
         // (console-only; this main never serves a CCID wire).
-        log::warn!("rf-dark: hb {} — VEN low, no RF (reset = resume)", tick);
+        log::warn!("rf-dark: hb {} — VEN low, no RF", tick);
     }
 }

@@ -192,7 +192,8 @@ class GemPcSim:
 
 
 def serve(master_fd: int, sim: GemPcSim, once: int = 0,
-          capture=None) -> None:
+          capture=None, boot_noise: bytes = b"",
+          boot_noise_after: int = 0) -> None:
     """Reader loop with GemPC-Twin ECHO semantics (reference:
     reference/CCID/src/ccid_serial.c — the Twin echoes received bytes on
     the line; libccidtwin's ReadSerial discards one echo-frame on its
@@ -203,10 +204,17 @@ def serve(master_fd: int, sim: GemPcSim, once: int = 0,
     lane pcscd.)"""
     os.set_blocking(master_fd, False)
     buf = b""
+    noise_pending = boot_noise
+    noise_after = boot_noise_after  # emit before the Nth reply (0 = first open)
+    replies = 0
     while True:
         try:
             chunk = os.read(master_fd, 4096)
             if chunk:
+                if noise_pending and replies >= noise_after:
+                    # arrives AHEAD of our next reply on the same wire
+                    os.write(master_fd, noise_pending)
+                    noise_pending = b""
                 buf += chunk
         except BlockingIOError:
             pass
@@ -242,6 +250,7 @@ def serve(master_fd: int, sim: GemPcSim, once: int = 0,
             os.write(master_fd, wire)  # the ECHO (line semantics)
             mt, seq, payload = wire[2], wire[8], wire[12:12 + dlen]
             resp = sim.on_frame(mt, seq, payload)
+            replies += 1
             if resp is not None:
                 if capture is not None:
                     capture.write(json.dumps(
@@ -273,6 +282,14 @@ def main(argv=None) -> int:
                     help="default card = the vpicc_table synthetic "
                          "GP-smoke answers (marker + A5/5A filler — "
                          "never real crypto; the #261 doctrine)")
+    ap.add_argument("--boot-noise-after", type=int, default=0, metavar="N",
+                    help="emit the --boot-noise bytes before reply N "
+                         "(default 0 = at first open). Use e.g. 12 to "
+                         "place a reset banner AFTER a working session.")
+    ap.add_argument("--boot-noise", type=int, default=0, metavar="N",
+                    help="#551 repro: emit N bytes of non-frame noise "
+                         "(printable boot-banner bytes) once, when the "
+                         "host first opens the port — before any reply")
     ap.add_argument("--capture", default=None, metavar="FILE",
                     help="JSONL wire capture: every frame in/out with "
                          "timestamps (the #540 wire-oracle harness)")
@@ -296,7 +313,10 @@ def main(argv=None) -> int:
         capture = open(args.capture, "a", buffering=1)
         capture.write(json.dumps({"event": "session", "atr": args.atr,
                                   "t": time.time()}) + "\n")
-    serve(master, sim, args.once or None, capture=capture)
+    noise = (b"ets Jul 20 2026\r\nrst:0x1 (POWERON_RESET),boot:0x13 "
+             b"(SPI_FAST_FLASH_BOOT)\r\n" * 4)[:args.boot_noise] if args.boot_noise else b""
+    serve(master, sim, args.once or None, capture=capture, boot_noise=noise,
+          boot_noise_after=args.boot_noise_after)
     return 0
 
 
