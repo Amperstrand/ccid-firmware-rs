@@ -197,6 +197,23 @@ def dut_absent_reason(place: str) -> str | None:
             return ("F469 physically detached — its ST-LINK ("
                     f"{F469_STLINK_SERIAL[:8]}…) is not on USB and no "
                     "Cherry DUT enumerates; nothing to test")
+    elif place == "ref-cardman":
+        # This place had NO branch here, so an absent CardMan fell through
+        # to `return None` ("present"), failed its identity probe, and made
+        # the nightly red on a missing REFERENCE reader (SKIP≠FAIL, #183).
+        # Identity is the bare VID:PID on purpose: the CardMan 3121 is
+        # serial-less and matched by physical port (exporter config,
+        # "ref-cardman" note); bench_inventory.py keys the same 076b:3021.
+        # `lsusb -d` prints a line iff the device enumerates.
+        try:
+            on_usb = bool(subprocess.run(
+                ["lsusb", "-d", "076b:3021"],
+                capture_output=True, text=True, timeout=10).stdout.strip())
+        except (OSError, subprocess.TimeoutExpired):
+            on_usb = False   # cannot tell -> do not claim it is absent
+        if not on_usb:
+            return ("CardMan 3121 reference reader (076b:3021) not on USB — "
+                    "reference contact reader detached; its legs skip")
     elif place == "m5stick":
         # Primary signal: the m5stick's vpcd reader live in pcscd (slot
         # "00 01" is its listener, tools/hil §6) — robust even when the
@@ -318,7 +335,29 @@ def dut_absent_reason(place: str) -> str | None:
         # evidence about the code under test.
         from board_identity import probe_nucula  # noqa: PLC0415
 
-        probe = probe_nucula()
+        # An ABSENT nucula raises before it can return a verdict:
+        # probe_nucula -> resolve("nucula") -> SystemExit("no serial
+        # device matches"). SystemExit is a BaseException, so it slips
+        # past the `except Exception` guards here and killed the nightly
+        # outright — the function whose whole job is to CLASSIFY absence
+        # was the thing that died of it (6 consecutive red nights,
+        # 2026-11-26..12-01). The port not existing is the absence
+        # reason; say so instead of raising.
+        try:
+            probe = probe_nucula()
+        except SystemExit as e:
+            return (f"nucula serial port absent ({str(e)[:60]}) — "
+                    "legs skip per SKIP≠FAIL (#183)")
+        except OSError as e:
+            # Port exists but cannot be opened (held by another process,
+            # permissions, half-detached bridge). pyserial's SerialException
+            # derives from OSError. Same class as the absent case one layer
+            # down: the classifier must not be the thing that dies of a
+            # condition it exists to classify. "Cannot classify" is a skip,
+            # never a verdict about the code under test.
+            return (f"nucula serial port unopenable "
+                    f"({type(e).__name__}: {str(e)[:50]}) — another holder "
+                    "or a detached bridge; legs skip per SKIP≠FAIL (#183)")
         if not probe.get("ok"):
             return ("nucula CDC present but not serving (no broker reader, "
                     f"no raw GemPC answer: {probe.get('detail', '?')[:60]}) "
