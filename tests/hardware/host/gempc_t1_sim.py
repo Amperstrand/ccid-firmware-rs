@@ -131,12 +131,21 @@ class T1Endpoint:
     immediately, or ('apdu', bytes) assembled APDU to answer via
     card_response(). Port of t1.rs T1Endpoint."""
 
-    def __init__(self, ifsc: int = MAX_IFSC):
+    # t1.rs `T1Endpoint::new()`: send_ifsc 32 (the §11.6.2 default), NOT
+    # the 254 IFSC ceiling — the first version of this twin used 254 and
+    # so never chunked a response the way the firmware does (found by the
+    # golden corpus, 2026-12-01). host_ifsd bounds the INF we accept from
+    # a host chain (§6.1.7 bIFSC); default DEFAULT_HOST_IFSD = 32.
+    DEFAULT_SEND_IFSC = 32
+    DEFAULT_HOST_IFSD = 32
+
+    def __init__(self, ifsc: int = DEFAULT_SEND_IFSC):
         self.ns = 0            # our send sequence
         self.host_ns = 0       # next expected host N(S)
         self.recv_chain: list[int] = []
         self.send_chain: bytes = b""
         self.send_ifsc = ifsc  # bounded by host IFSD requests
+        self.host_ifsd = self.DEFAULT_HOST_IFSD
         self.last_sent: bytes | None = None
         self.retry_ns: int | None = None
         self.retry_first_frame: bytes | None = None
@@ -153,8 +162,15 @@ class T1Endpoint:
         inf = data[3:3 + ln]
 
         if pcb & 0xC0 == 0xC0:  # S-block
-            return self._s_request(pcb, inf) if not pcb & 0x20 \
-                else ("imm", b"")  # S responses need no card answer
+            if pcb & 0x20:
+                # Unsolicited S-response: retransmit the last block
+                # ("interop-safe" in t1.rs), or demand retransmit if
+                # nothing has been sent. The first version answered
+                # nothing here.
+                if self.last_sent is not None:
+                    return ("imm", self.last_sent)
+                return self._bad()
+            return self._s_request(pcb, inf)
         if pcb & 0xC0 == 0x80:  # R-block: retransmit (§11.5.3.3)
             nxt = self._take_next_chain_block()
             if nxt is not None:
@@ -171,6 +187,10 @@ class T1Endpoint:
                 if self.retry_first_frame is not None:
                     return ("imm", self.retry_first_frame)
             return ("imm", block(r_pcb(self.host_ns, 0)))  # §11.5.3
+        if len(inf) > self.host_ifsd:
+            return self._bad()
+        if len(self.recv_chain) + len(inf) > MAX_RELAY:
+            return self._bad()
         self.recv_chain += inf
         if more:
             return ("imm", block(r_pcb(ns, 0)))  # §11.6.3 chain ACK

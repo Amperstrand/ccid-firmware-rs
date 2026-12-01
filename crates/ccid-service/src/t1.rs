@@ -593,6 +593,168 @@ mod tests {
         }
     }
 
+    /// GOLDEN CORPUS for the host-side T=1 twin (2026-12-01).
+    ///
+    /// `tests/hardware/host/gempc_t1_sim.py` re-implements this
+    /// endpoint in Python so the serial-CCID stack can be exercised with
+    /// no hardware. Its own tests assert against its own builders — the
+    /// failure mode `pcb_bit_layout_locked_to_iso_7816_3_table_45`
+    /// exists to prevent — so "the twin matches the firmware" was an
+    /// unverified claim (an independent review found six divergences,
+    /// among them a 254-vs-32 initial send IFS).
+    ///
+    /// This test makes the claim checkable: the REAL endpoint is driven
+    /// through a fixed scenario list and its outputs are written to
+    /// `t1_golden.txt`, one hex frame per line, `;`-separated per
+    /// scenario step. `test_gempc_t1_golden.py` replays the same
+    /// scenarios through the twin and requires byte-identical frames.
+    /// The file is regenerated on every run, so a firmware change shows
+    /// up as a diff in the Python test rather than as silent drift.
+    ///
+    /// `took_ms` is fixed at 0: the WTX request is derived from elapsed
+    /// card time (G-04), which the twin deliberately does not model.
+    #[test]
+    fn emit_golden_corpus_for_the_python_twin() {
+        use std::fmt::Write as _;
+        let apdu = [
+            0x00u8, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01,
+        ];
+        // `feed` takes a byte slice, so steps hold plain owned byte
+        // buffers (std::vec::Vec) — only the endpoint's OUTPUT is a
+        // heapless Vec. Building the inputs as heapless Vecs fought the
+        // two `vec!` macros for no benefit.
+        type Buf = std::vec::Vec<u8>;
+        type Step = (Buf, Option<Buf>);
+        fn i(ns: u8, more: bool, inf: &[u8]) -> Buf {
+            block(i_pcb(ns, more, 0), inf).to_vec()
+        }
+        fn r(nr: u8) -> Buf {
+            block(r_pcb(nr, 0), &[]).to_vec()
+        }
+        fn s(kind: SKind, resp: bool, inf: &[u8]) -> Buf {
+            block(s_pcb(kind, resp), inf).to_vec()
+        }
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        }
+        // None on a step that assembles an APDU = answer with `sw`.
+        fn run(name: &str, steps: &[Step], sw: &[u8], out: &mut String) {
+            let mut ep = T1Endpoint::new();
+            let mut line: std::vec::Vec<String> = vec![name.to_string()];
+            for (host, reply) in steps {
+                match ep.feed(host) {
+                    FeedResult::Immediate(bytes) => line.push(hex(&bytes)),
+                    FeedResult::Apdu(apdu_out) => {
+                        let answer = reply.clone().unwrap_or_else(|| sw.to_vec());
+                        let bytes = ep.card_response(&answer, 0);
+                        line.push(format!("apdu={}", hex(&apdu_out)));
+                        line.push(hex(&bytes));
+                    }
+                }
+            }
+            let (ns, host_ns) = ep.debug_ns();
+            line.push(format!("state=ns{ns},host_ns{host_ns}"));
+            let _ = writeln!(out, "{}", line.join(";"));
+        }
+        let mut out = String::new();
+        let apdu_v = apdu.to_vec();
+        let sw = vec![0x90u8, 0x00];
+        let big: Buf = (0u8..=99).collect();
+        let long: Buf = (0u8..40).collect();
+        let oversize = vec![0xAAu8; 200];
+
+        let scenarios: std::vec::Vec<(&str, std::vec::Vec<Step>)> = vec![
+            (
+                "single-exchange",
+                vec![(i(0, false, &apdu_v), Some(sw.clone()))],
+            ),
+            (
+                "four-exchanges",
+                vec![
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                    (i(1, false, &apdu_v), Some(sw.clone())),
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                    (i(1, false, &apdu_v), Some(sw.clone())),
+                ],
+            ),
+            (
+                "response-chained-at-default-ifs",
+                vec![(i(0, false, &apdu_v), Some(big.clone()))],
+            ),
+            (
+                "ifs-request-resizes-chain",
+                vec![
+                    (i(0, false, &apdu_v), Some(big.clone())),
+                    (s(SKind::Ifs, false, &[16]), None),
+                    (r(1), None),
+                    (r(1), None),
+                    (r(1), None),
+                    (r(1), None),
+                    (r(1), None),
+                    (r(1), None),
+                ],
+            ),
+            (
+                "host-chained-apdu",
+                vec![
+                    (i(0, true, &long[..16]), None),
+                    (i(1, true, &long[16..32]), None),
+                    (i(0, false, &long[32..]), Some(sw.clone())),
+                ],
+            ),
+            (
+                "duplicate-final-iblock-replays-cache",
+                vec![
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                ],
+            ),
+            (
+                "sequence-violation-then-recover",
+                vec![
+                    (i(1, false, &apdu_v), None),
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                ],
+            ),
+            (
+                "resync-resets-counters",
+                vec![
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                    (s(SKind::Resync, false, &[]), None),
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                ],
+            ),
+            (
+                "abort",
+                vec![
+                    (i(0, false, &apdu_v), Some(sw.clone())),
+                    (s(SKind::Abort, false, &[]), None),
+                ],
+            ),
+            (
+                "wtx-request-from-host",
+                vec![(s(SKind::Wtx, false, &[3]), None)],
+            ),
+            ("oversize-host-inf", vec![(i(0, false, &oversize), None)]),
+            (
+                "unsolicited-s-response",
+                vec![(s(SKind::Wtx, true, &[3]), None)],
+            ),
+            // R-block with nothing to retransmit.
+            ("r-block-with-nothing-sent", vec![(r(0), None)]),
+        ];
+        for (name, steps) in &scenarios {
+            run(name, steps, &sw, &mut out);
+        }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/hardware/host/t1_golden.txt"
+        );
+        std::fs::write(path, &out)
+            .unwrap_or_else(|e| panic!("cannot write golden corpus {path}: {e}"));
+        assert_eq!(out.lines().count(), scenarios.len(), "corpus truncated");
+    }
+
     /// GREAT EXPECTATION (2026-10-20 audit, docs/t1_pcb_layout_audit.md):
     /// the SERIAL dialect's I-PCB bytes pinned to the ISO 7816-3 §11.4.2
     /// Table-45 layout as triangulated against tracked sources (openct
