@@ -387,7 +387,9 @@ case "${BOARD}" in
     m5stick-idle)
         # #547 rf-dark, m5stick half: MFRC522 has no VEN — the RF-quiet
         # equivalent is an idle main that never issues a transceive (the
-        # PCD only energizes the field during one). Reset = resume.
+        # untouched (field-off UNVERIFIED on hardware). Rollback is
+        # automatic ONLY for an OTA-path deploy; a serial flash of this
+        # board must be undone with a serial reflash of the serving image.
         TOOLCHAIN="esp"
         SDKCONFIG="${SCRIPT_DIR}/sdkconfig-xtensa.full"
         TRIPLE="xtensa-esp32-espidf"
@@ -400,8 +402,10 @@ case "${BOARD}" in
         ;;
     pn7160-rfdark)
         # #547 rf-dark idle image: VEN held low — no discovery, no RF.
-        # Never marks OTA-valid: reset auto-reverts to the serving slot
-        # (RESET IS RF_RESUME). Bench-orchestration RF-quiet window.
+        # Never marks OTA-valid, so an OTA-PATH deploy auto-reverts to the
+        # serving slot on reset (RESET IS RF_RESUME). A --flash (esptool)
+        # deploy of this board does NOT revert: otadata stays VALID — undo it
+        # by flashing the serving image back over serial.
         TOOLCHAIN="esp"
         SDKCONFIG="${SCRIPT_DIR}/sdkconfig.full"
         TRIPLE="riscv32imc-esp-espidf"

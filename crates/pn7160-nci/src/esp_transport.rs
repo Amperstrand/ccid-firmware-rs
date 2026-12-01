@@ -302,10 +302,12 @@ impl EspPn7160Transport {
     }
 
     /// #547 rf-dark: hold VEN LOW persistently — the PN7160 stays
-    /// powered down (no discovery, no RF, I2C dark). The RF_RESUME
-    /// path is a plain reset: no caller of this in any serving main,
-    /// and a rfdark image never marks OTA-valid, so the bootloader's
-    /// rollback returns the serving slot on the next boot.
+    /// powered down (no discovery, no RF, I2C dark). Returning to the
+    /// serving image is automatic ONLY for an OTA-path deploy (the slot is
+    /// stamped NEW, so the bootloader rolls back an un-marked image); a
+    /// serial/esptool flash leaves otadata VALID and must be undone by a
+    /// serial reflash. Corrected 2026-12-01 — the first version claimed
+    /// unconditional rollback.
     pub fn ven_hold_low(&mut self) {
         log::warn!("rf-dark: VEN -> LOW (PN7160 powered down)");
         unsafe { esp_idf_sys::gpio_set_level(self.board.ven, 0) };
