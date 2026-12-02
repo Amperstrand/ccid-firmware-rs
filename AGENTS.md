@@ -1952,11 +1952,20 @@ root-level guards now live on ai-legion:
   /etc/tmpfiles.d/zz-tmp-mode.conf` (`z /tmp 1777 root root -`). The OS's
   own `D /tmp 1777` line is applied only under `--create`, which otherwise
   runs at boot alone (the periodic clean timer runs `--clean`).
-- auditd rule `-w /tmp -p a -k tmp-mode`
-  (`/etc/audit/rules.d/90-tmp-mode.rules`).
+- auditd syscall rules (`-a always,exit -F arch=b64|b32 -S chmod,fchmod,
+  fchmodat,chown,fchown,lchown,fchownat,setxattr,… -F path=/tmp -k
+  tmp-mode`, in `/etc/audit/rules.d/90-tmp-mode.rules`). Deliberately NOT
+  `-w /tmp -p a`: a path watch on a directory also fires for every file
+  CREATED inside it — 8,923 events in 100 minutes on this host, against
+  a 5-log rotation budget, i.e. it would rotate its own evidence away.
+  Two traps met on the way: the syscall name `fchownat2` is unknown to
+  this kernel's audit and makes the WHOLE file fail to load (`auditctl
+  -R` exit 1 → zero rules, silently if the exit code is piped away).
 
 If `/tmp` is ever `755` again, read `ausearch -k tmp-mode -i` FIRST — it
-names the process — and do not just re-chmod. (The fuzz job also
+names the process — and do not just re-chmod. Re-verify the watch with the
+two-direction test: `chmod 1777 /tmp` must add an event under the key; a
+chmod on a file INSIDE `/tmp` must not. (The fuzz job also
 self-heals with a `::warning::`, PR #625; that keeps the nightly green, the
 audit log is what finds the culprit.)
 
