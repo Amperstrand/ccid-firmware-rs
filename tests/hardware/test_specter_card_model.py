@@ -155,6 +155,11 @@ def test_wallet_full_positive_path_against_model():
         conn.connect(1)
         card = mc.MemoryCardApplet(conn)
         card.select()                       # SELECT -> 9000
+        # The wallet unpacks PIN_STATUS as (attempts_left, attempts_max,
+        # pin_status) — SecureApplet.get_pin_status(); a fresh card is
+        # 3 attempts, PIN_UNSET.
+        status = tuple(card.sc.request(b"\x03\x00"))
+        assert status == (3, 3, 0), f"PIN_STATUS order: {status!r}"
         pub = card.sc.get_card_pubkey()     # GET_PUBKEY parses
         assert pub is not None
         card.sc.open("es")                  # OPEN_SE: wallet VERIFIES our

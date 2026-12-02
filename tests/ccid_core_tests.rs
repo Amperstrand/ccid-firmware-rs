@@ -145,6 +145,21 @@ fn test_power_off_resets_protocol() {
     assert_eq!(h.handler().current_protocol(), 0);
 }
 
+#[test]
+fn test_power_off_with_no_card_keeps_slot_absent() {
+    // An IccPowerOff must not promote an empty slot to present+inactive:
+    // pcscd sends one on every restart and would then advertise a card
+    // until one was inserted and removed (review of #584/#585, 2026-12-02).
+    let mut h = ccid_harness::no_card();
+    let resp = h.send(PC_TO_RDR_ICC_POWER_OFF, &[], 0x01);
+    let r = parse_ccid_response(&resp);
+    assert!(r.is_success());
+    assert_eq!(r.icc_status(), ICC_STATUS_NO_ICC);
+    assert_eq!(h.handler().slot_state(), SlotState::Absent);
+    let resp = h.send(PC_TO_RDR_GET_SLOT_STATUS, &[], 0x02);
+    assert_eq!(parse_ccid_response(&resp).icc_status(), ICC_STATUS_NO_ICC);
+}
+
 // ============================================================================
 // Get/Set Parameters Tests
 // ============================================================================

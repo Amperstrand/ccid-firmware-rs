@@ -185,8 +185,9 @@ pub fn run_ladder_listen<T: Transport>(t: &mut T) -> Result<(), &'static str> {
         // the ladder sends activation NTFs that the transact stash
         // holds. Drain them here so the serve loop doesn't see stale
         // activations, and so the stash (4 slots, drop-oldest) doesn't
-        // evict ladder-critical NTFs.
-        while let Some(_f) = t.drain() {}
+        // evict ladder-critical NTFs. Bounded like the reader ladder: a
+        // wedged chip can keep IRQ high and return frames forever.
+        crate::reader::drain_link(t);
     }
     Ok(())
 }
@@ -535,6 +536,42 @@ mod tests {
         assert_eq!(
             RF_DISCOVER_PASSIVE_A_LISTEN,
             [0x21, 0x03, 0x03, 0x01, 0x80, 0x01]
+        );
+    }
+
+    #[test]
+    fn ladder_drain_is_bounded() {
+        // A wedged PN7160 can keep IRQ high and return decodable frames
+        // forever — the class reader::drain_link's cap exists for. The
+        // ladder used to drain with `while let Some(_) = t.drain() {}`,
+        // which never returned on such a chip (review of #563, 2026-12-02).
+        struct Endless {
+            drains: usize,
+            rsp: usize,
+        }
+        impl Transport for Endless {
+            fn send(&mut self, _cmd: &[u8]) -> bool {
+                true
+            }
+            fn poll_frame(&mut self) -> Option<Frame> {
+                None
+            }
+            fn transact(&mut self, cmd: &[u8]) -> Option<Frame> {
+                self.rsp += 1;
+                Frame::decode(&ok_rsp(cmd))
+            }
+            fn drain(&mut self) -> Option<Frame> {
+                self.drains += 1;
+                Frame::decode(&[0x61, 0x06, 0x02, 0x03, 0x02])
+            }
+        }
+        let mut t = Endless { drains: 0, rsp: 0 };
+        assert_eq!(run_ladder_listen(&mut t), Ok(()));
+        assert_eq!(t.rsp, 7, "all seven ladder commands completed");
+        assert!(
+            t.drains <= 1 + 6 * crate::reader::DRAIN_LINK_CAP,
+            "drains bounded, got {}",
+            t.drains
         );
     }
 
