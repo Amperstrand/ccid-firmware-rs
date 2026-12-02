@@ -161,7 +161,12 @@ jobs:
           pip install --user pyelftools
 
       - name: Install ldproxy
-        run: cargo install ldproxy
+        # Same retry as ci.yml (#574): rustup component conflicts
+        # (clippy-preview bin/cargo-clippy) failed this bare install on
+        # 2026-11-27 while the ci.yml sibling already retried.
+        run: |
+          for i in 1 2 3; do cargo install ldproxy && exit 0; sleep 10; done
+          exit 1
 
       # Same pins + cache key as ci.yml esp32-build (one-Rust-version policy:
       # espup fork 1.98.1.0 meets the 1.98 rust-version floor).
@@ -199,7 +204,18 @@ jobs:
       - name: Install ESP toolchain (pinned fork + crosstool)
         if: steps.esp_toolchain_cache.outputs.cache-hit != 'true'
         run: |
-          espup install -c 14.2.0_20260121 -v 1.98.1.0 --targets esp32,esp32c3
+          # Retry only the failed install: a re-run is idempotent (espup
+          # reuses a complete install of the same version and wipes a
+          # partial one — src/toolchain/rust.rs, XtensaRust::install).
+          # 2026-12-01 21:53Z: the Xtensa Rust fetch died with 'HTTP GET
+          # Error: 500' (the evening of GitHub's release-download incident,
+          # githubstatus 18:47-20:27Z) and took both legs of a union-matrix
+          # main push down.
+          for attempt in 1 2 3; do
+            espup install -c 14.2.0_20260121 -v 1.98.1.0 --targets esp32,esp32c3 && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 20))
+          done
           . "${HOME}/export-esp.sh"
           rustup component add rustfmt --toolchain esp || true
         env:
@@ -291,7 +307,12 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install ldproxy
-        run: cargo install ldproxy
+        # Same retry as ci.yml (#574): rustup component conflicts
+        # (clippy-preview bin/cargo-clippy) failed this bare install on
+        # 2026-11-27 while the ci.yml sibling already retried.
+        run: |
+          for i in 1 2 3; do cargo install ldproxy && exit 0; sleep 10; done
+          exit 1
 
       # Same pins + cache key as the esp32-check legs above (one-Rust-
       # version policy; espup fork 1.98.1.0).
@@ -328,7 +349,18 @@ jobs:
       - name: Install ESP toolchain (pinned fork + crosstool)
         if: steps.esp_toolchain_cache.outputs.cache-hit != 'true'
         run: |
-          espup install -c 14.2.0_20260121 -v 1.98.1.0 --targets esp32,esp32c3
+          # Retry only the failed install: a re-run is idempotent (espup
+          # reuses a complete install of the same version and wipes a
+          # partial one — src/toolchain/rust.rs, XtensaRust::install).
+          # 2026-12-01 21:53Z: the Xtensa Rust fetch died with 'HTTP GET
+          # Error: 500' (the evening of GitHub's release-download incident,
+          # githubstatus 18:47-20:27Z) and took both legs of a union-matrix
+          # main push down.
+          for attempt in 1 2 3; do
+            espup install -c 14.2.0_20260121 -v 1.98.1.0 --targets esp32,esp32c3 && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 20))
+          done
           . "${HOME}/export-esp.sh"
           rustup component add rustfmt --toolchain esp || true
         env:

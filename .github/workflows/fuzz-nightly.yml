@@ -204,6 +204,25 @@ jobs:
           # the self-hosted win.
           clean: false
 
+      # 4 red nights in 2 episodes (11-26..28, 12-02): this runner's /tmp was
+      # 755 root:root, so rustup's installer died at `mktemp -d` (Permission
+      # denied) before any fuzzing ran. 1777 is what the host's own systemd
+      # declares ('D /tmp 1777 root root'); whatever resets it is not
+      # identified. Restore it LOUDLY here rather than lose the night.
+      - name: Runner preflight (/tmp writable by the job user)
+        run: |
+          if d=$(mktemp -d) 2>/dev/null; then rmdir "$d"; exit 0; fi
+          mode=$(stat -c %a /tmp)
+          if [ "$mode" != 1777 ]; then
+            echo "::warning::runner $(hostname): /tmp is mode $mode (expected 1777), not writable by $(id -un) — restoring 1777"
+            sudo chmod 1777 /tmp
+          fi
+          if ! d=$(mktemp -d) 2>/dev/null; then
+            echo "::error::/tmp is mode $(stat -c %a /tmp) and still not writable by $(id -un) — runner host problem (permissions or full disk), not a code failure"
+            exit 1
+          fi
+          rmdir "$d"
+
       - uses: dtolnay/rust-toolchain@nightly
 
       - name: Install cargo-fuzz
