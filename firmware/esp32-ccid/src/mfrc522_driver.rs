@@ -940,8 +940,7 @@ mod tests {
             // ats_to_atr takes [T0, interface bytes..., history...]; T0 = 0 carries none.
             let mut ats = [0u8; 16];
             ats[1..1 + hist.len()].copy_from_slice(hist);
-            let nucula =
-                pn7160_nci::transport::ats_to_atr(&ats[..1 + hist.len()]).unwrap();
+            let nucula = pn7160_nci::transport::ats_to_atr(&ats[..1 + hist.len()]).unwrap();
             assert_eq!(&buf[..len], nucula.as_slice(), "history {hist:02x?}");
         }
     }
