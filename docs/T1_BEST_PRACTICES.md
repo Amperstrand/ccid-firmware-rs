@@ -122,7 +122,7 @@ response 0xE1, `S(RESYNC req/resp)` = 0xC0/0xE0, `S(ABORT req/resp)` = 0xC2/0xE2
 4. Chaining ACK semantics (**corrected 2026-12-02** — this item said the
    opposite, and `t1.rs` implemented what it said): N(S) alternates after
    **every** I-block, chained or not. The receiver of a chained I-block answers
-   **R(N(R)) = !N(S))**, and the next piece carries that N(S) (ISO 7816-3
+   **R(N(R)) = !N(S)**, and the next piece carries that N(S) (ISO 7816-3
    §11.6.2.2). The tracked host engine does exactly that: openct
    `proto-t1.c` advances its chain only when `t1_seq(pcb) != t1->ns` and
    otherwise re-sends the same piece — so a same-number ACK livelocks every
