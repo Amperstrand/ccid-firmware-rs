@@ -923,6 +923,30 @@ mod tests {
     }
 
     #[test]
+    fn m5stick_and_nucula_builders_present_identical_atr() {
+        // GREAT EXPECTATION (ISO 7816-3 §8.2): both readers synthesise the
+        // same T=1 ATR for the same card history — the differential suite
+        // and pcscd key on ATR agreement across readers — and the header
+        // (TS, T0, TD1=0x81, TD2=0x31, TA3=0xFE, TB3=0x45) is written out
+        // in two crates: here and pn7160-nci::transport::ats_to_atr.
+        for hist in [
+            &[][..],
+            &[0x80][..],
+            &[0x80, 0x73, 0xC8, 0x21, 0x10][..],
+            &[0x00; 15][..],
+        ] {
+            let mut buf = [0u8; 33];
+            let len = build_pcsc_atr_from_historical(hist, &mut buf).unwrap();
+            // ats_to_atr takes [T0, interface bytes..., history...]; T0 = 0 carries none.
+            let mut ats = [0u8; 16];
+            ats[1..1 + hist.len()].copy_from_slice(hist);
+            let nucula =
+                pn7160_nci::transport::ats_to_atr(&ats[..1 + hist.len()]).unwrap();
+            assert_eq!(&buf[..len], nucula.as_slice(), "history {hist:02x?}");
+        }
+    }
+
+    #[test]
     fn test_build_pcsc_atr_multiple_historical_bytes() {
         let mut buf = [0u8; 33];
         let hist = &[0x80, 0x5A, 0x01, 0x02];
