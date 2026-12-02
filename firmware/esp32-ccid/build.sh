@@ -399,6 +399,7 @@ case "${BOARD}" in
         CHIP="esp32"
         FLASH_OFFSET="0x40000"
         FLASH_BAUD="460800"
+        FLASH_CONSOLE_NONE=1  # sdkconfig-xtensa.full: CONFIG_ESP_CONSOLE_NONE=y — the boot check must run in marker-free mode (as m5stick)
         ;;
     pn7160-rfdark)
         # #547 rf-dark idle image: VEN held low — no discovery, no RF.
@@ -563,14 +564,19 @@ if [ "${DRY_RUN}" -eq 0 ]; then
         [ -d "${out_build}" ] || continue
         contaminated=""
         if [ -f "${out_build}/CMakeCache.txt" ]; then
-            idf_src="$(grep -m1 '^esp-idf_SOURCE_DIR:STATIC=' "${out_build}/CMakeCache.txt" | cut -d= -f2)"
+            idf_src="$(grep -m1 '^esp-idf_SOURCE_DIR:STATIC=' "${out_build}/CMakeCache.txt" | cut -d= -f2 || true)"
             case "${idf_src}" in
                 "${CARGO_WORKSPACE_DIR}"/.embuild/*) ;;
                 *) contaminated="CMakeCache esp-idf_SOURCE_DIR=${idf_src:-<empty>}" ;;
             esac
         fi
-        if [ -z "${contaminated}" ] && grep -rIhs '/\.embuild/' "${out_build}/CMakeFiles" 2>/dev/null \
-                | grep -vF "${CARGO_WORKSPACE_DIR}/.embuild" | grep -q '/\.embuild/'; then
+        # Count instead of `grep -q`: -q exits on the first match, the
+        # upstream grep then dies of SIGPIPE under pipefail, and the
+        # condition goes falsely negative on a long stream (rc 141).
+        if [ -z "${contaminated}" ] && [ "$(
+                grep -rIhs '/\.embuild/' "${out_build}/CMakeFiles" 2>/dev/null \
+                | grep -vcF "${CARGO_WORKSPACE_DIR}/.embuild" || true
+            )" -gt 0 ]; then
             contaminated="stale .embuild reference in CMakeFiles"
         fi
         if [ -n "${contaminated}" ]; then
