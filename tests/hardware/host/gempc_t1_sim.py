@@ -151,6 +151,14 @@ class T1Endpoint:
         self.retry_first_frame: bytes | None = None
 
     # -- host block in ------------------------------------------------
+    def set_host_timing(self, bwi: int, ifsc: int):
+        # Mirror of t1.rs `set_host_timing`: the bIFSC accepted in
+        # SetParameters bounds the INF the endpoint takes from a host chain
+        # (clamped 16..MAX_IFSC). The firmware applies it in its handler;
+        # the first version of this twin never did and so rejected every
+        # chained piece with R(EDC) (found 2026-12-02).
+        self.host_ifsd = max(16, min(ifsc, MAX_IFSC))
+
     def feed(self, data: bytes):
         if len(data) < 4:
             return self._bad()
@@ -181,20 +189,23 @@ class T1Endpoint:
         # I-block
         ns, more = (pcb >> 6) & 1, bool(pcb & 0x20)
         if ns != self.host_ns:
-            if ns == self.retry_ns:  # #101 duplicate handling
-                if more:
-                    return ("imm", block(r_pcb(ns, 0)))  # re-ACK piece
+            if ns == self.retry_ns and not more:  # #101 duplicate FINAL piece
                 if self.retry_first_frame is not None:
                     return ("imm", self.retry_first_frame)
-            return ("imm", block(r_pcb(self.host_ns, 0)))  # §11.5.3
+            # Rule 5: R(N(R)) requests I(N(S) = N(R)); also the re-ACK of a
+            # chain piece whose R was lost (host_ns == ns ^ 1).
+            return ("imm", block(r_pcb(self.host_ns, 0)))
         if len(inf) > self.host_ifsd:
             return self._bad()
         if len(self.recv_chain) + len(inf) > MAX_RELAY:
             return self._bad()
         self.recv_chain += inf
-        if more:
-            return ("imm", block(r_pcb(ns, 0)))  # §11.6.3 chain ACK
+        # §11.6.2.2 / openct proto-t1.c: N(S) alternates after EVERY I-block.
+        # A chained piece is ACKed with R(N(R)) = !N(S)); the host advances
+        # only when N(R) differs from the N(S) it just sent.
         self.host_ns ^= 1
+        if more:
+            return ("imm", block(r_pcb(self.host_ns, 0)))
         apdu, self.recv_chain = bytes(self.recv_chain), []
         return ("apdu", apdu)
 
@@ -236,8 +247,8 @@ class T1Endpoint:
                                   self.send_chain[self.send_ifsc:])
         more = bool(self.send_chain)
         b = block(i_pcb(self.ns, more, self.host_ns), chunk)
-        if not more:
-            self.ns ^= 1
+        # §11.6.2.2: N(S) alternates after every I-block, chained or not.
+        self.ns ^= 1
         self.last_sent = b
         return b
 
