@@ -209,7 +209,8 @@ jobs:
           # partial one — src/toolchain/rust.rs, XtensaRust::install).
           # 2026-12-01 21:53Z: the Xtensa Rust fetch died with 'HTTP GET
           # Error: 500' (the evening of GitHub's release-download incident,
-          # githubstatus 18:47-20:27Z) and took both legs of a main push down.
+          # githubstatus 18:47-20:27Z) and took both legs of a union-matrix
+          # main push down.
           for attempt in 1 2 3; do
             espup install -c 14.2.0_20260121 -v 1.98.1.0 --targets esp32,esp32c3 && break
             [ "$attempt" = 3 ] && exit 1
@@ -353,7 +354,8 @@ jobs:
           # partial one — src/toolchain/rust.rs, XtensaRust::install).
           # 2026-12-01 21:53Z: the Xtensa Rust fetch died with 'HTTP GET
           # Error: 500' (the evening of GitHub's release-download incident,
-          # githubstatus 18:47-20:27Z) and took both legs of a main push down.
+          # githubstatus 18:47-20:27Z) and took both legs of a union-matrix
+          # main push down.
           for attempt in 1 2 3; do
             espup install -c 14.2.0_20260121 -v 1.98.1.0 --targets esp32,esp32c3 && break
             [ "$attempt" = 3 ] && exit 1

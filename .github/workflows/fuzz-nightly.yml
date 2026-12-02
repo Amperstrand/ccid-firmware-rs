@@ -204,7 +204,7 @@ jobs:
           # the self-hosted win.
           clean: false
 
-      # 5 red nights in 2 episodes (11-26..28, 12-02): this runner's /tmp was
+      # 4 red nights in 2 episodes (11-26..28, 12-02): this runner's /tmp was
       # 755 root:root, so rustup's installer died at `mktemp -d` (Permission
       # denied) before any fuzzing ran. 1777 is what the host's own systemd
       # declares ('D /tmp 1777 root root'); whatever resets it is not
