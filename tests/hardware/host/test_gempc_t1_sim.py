@@ -42,11 +42,14 @@ def test_sequence_toggles_both_sides():
 
 
 def test_chaining_acks_pieces_then_assembles():
+    # §11.6.2.2 / openct proto-t1.c: N(S) alternates per piece and each
+    # chained piece is ACKed with R(N(R)) = !N(S). (This test used to pin
+    # a same-number ACK — the rule that livelocked every chained APDU.)
     ep = T1Endpoint()
     half = APDU[:6]
     kind, out = send(ep, i_pcb(0, True, 0), half)
-    assert kind == "imm" and out == block(r_pcb(0, 0))  # §11.6.3 chain ACK
-    kind, out = send(ep, i_pcb(0, False, 0), APDU[6:])
+    assert kind == "imm" and out == block(r_pcb(1, 0))  # ACK = R(!N(S))
+    kind, out = send(ep, i_pcb(1, False, 0), APDU[6:])
     assert kind == "apdu" and out == APDU
 
 
@@ -58,11 +61,15 @@ def test_response_chaining_splits_at_ifsd():
     first = ep.card_response(bytes(range(40)))
     assert first[1] & 0x20  # M bit set
     assert first[2] == 16   # chunked at the negotiated size
-    # 40 bytes at ifsc=16 = M,M,final — two R-ACKs consume the chain
+    # 40 bytes at ifsc=16 = M,M,final — two R-ACKs consume the chain; each
+    # ACK carries !N(S) of the block it acknowledges (N(S) alternates).
+    assert first[1] & 0x40 == 0                        # first block N(S)=0
     kind, second = ep.feed(block(r_pcb(1, 0)))
-    assert kind == "imm" and second[1] & 0x20        # still more
-    kind, third = ep.feed(block(r_pcb(1, 0)))
-    assert kind == "imm" and third[1] & 0x20 == 0    # final block
+    assert kind == "imm" and second[1] & 0x20          # still more
+    assert second[1] & 0x40                            # second block N(S)=1
+    kind, third = ep.feed(block(r_pcb(0, 0)))
+    assert kind == "imm" and third[1] & 0x20 == 0      # final block
+    assert third[1] & 0x40 == 0                        # third block N(S)=0
 
 
 def test_sequence_violation_requests_retransmit():
