@@ -1919,7 +1919,10 @@ mod tests {
         let chunks: Vec<&[u8]> = apdu.chunks(32).collect();
         for (i, chunk) in chunks.iter().enumerate() {
             let more = i < chunks.len() - 1;
-            let pcb = (more as u8) << 5; // I-block: PCB bit 6 clear (§11.3)
+            // N(S) alternates per piece (§11.6.2.2, proto-t1.c); the
+            // endpoint ACKs each piece with R(N(R)) = !N(S).
+            let ns = (i & 1) as u8;
+            let pcb = (ns << 6) | ((more as u8) << 5);
             let mut blk = vec![0x00u8, pcb, chunk.len() as u8];
             blk.extend_from_slice(chunk);
             blk.push(blk.iter().fold(0u8, |a, b| a ^ b));
@@ -1929,7 +1932,11 @@ mod tests {
             assert!(n >= 10);
             let (_hdr, payload) = parse_response(&resp[..n]);
             if more {
-                assert_eq!(payload[1], 0x80, "chain piece ACKed with R(0, 0)");
+                assert_eq!(
+                    payload[1],
+                    0x80 | ((ns ^ 1) << 4),
+                    "chain piece ACKed with R(!N(S))"
+                );
             } else {
                 let plen = payload[2] as usize;
                 assert_eq!(&payload[3..3 + plen], &[0x90, 0x00]);
@@ -1972,7 +1979,7 @@ mod tests {
         let msg = build_ccid_cmd(PC_TO_RDR_XFR_BLOCK, 0, 10, &blk);
         let n = handler.process_command(&msg, &mut resp);
         let (_hdr, payload) = parse_response(&resp[..n]);
-        assert_eq!(payload[1], 0x80, "chain piece within negotiated IFSC ACKed");
+        assert_eq!(payload[1], 0x90, "chain piece ACKed with R(!N(S)) = R(1)");
     }
 
     #[test]

@@ -227,6 +227,16 @@ class GemPcSim:
             return resp
         if msg_type in (PC_GET_PARAMETERS, PC_SET_PARAMETERS,
                         PC_RESET_PARAMETERS):
+            # T=1 is the 7-byte structure (T=0 is 5); on the Twin wire the
+            # protocol number rides in header byte 7 (libccid commands.c
+            # SetParameters: cmd[7] = protocol), so the payload starts with
+            # Fi/Di. param[3] = BWI<<4 | CWI, param[5] = IFSC (ifdhandler.c).
+            if msg_type == PC_SET_PARAMETERS and len(payload) == 7:
+                # Mirror the firmware handler (ccid_handler.rs
+                # applied_t1_timing -> t1.rs set_host_timing). Without it
+                # the endpoint kept its 32-byte default and no lane test
+                # could carry an APDU longer than 32 bytes (2026-12-02).
+                self.t1.set_host_timing((payload[3] & 0xF0) >> 4, payload[5])
             return frame(RDR_PARAMETERS, seq, T1_PARAMS,
                          bstatus=self._status(), bspecific=PROTO_T1)
         if msg_type == MSG_ESCAPE:
