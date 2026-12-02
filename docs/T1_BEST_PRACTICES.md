@@ -119,9 +119,14 @@ response 0xE1, `S(RESYNC req/resp)` = 0xC0/0xE0, `S(ABORT req/resp)` = 0xC2/0xE2
    resets both N(S)/N(R) to 0, expects S(RESYNC response) (Rules 6, 6.2, 6.3).
 3. After **3 failed resyncs** (Rule 6.4) → declare the card dead (openct: state
    `DEAD`, `t1_transceive` returns error; every subsequent call fails until reset).
-4. Chaining ACK semantics: the receiver of a chained I-block answers **R(N(R))**
-   where N(R) = the N(S) of the chain in progress; N(S) toggles only after the
-   final block (M=0) of a chain (§11.6.3).
+4. Chaining ACK semantics (**corrected 2026-12-02** — this item said the
+   opposite, and `t1.rs` implemented what it said): N(S) alternates after
+   **every** I-block, chained or not. The receiver of a chained I-block answers
+   **R(N(R)) = !N(S))**, and the next piece carries that N(S) (ISO 7816-3
+   §11.6.2.2). The tracked host engine does exactly that: openct
+   `proto-t1.c` advances its chain only when `t1_seq(pcb) != t1->ns` and
+   otherwise re-sends the same piece — so a same-number ACK livelocks every
+   APDU longer than the host's IFSC (PR #628).
 
 ---
 

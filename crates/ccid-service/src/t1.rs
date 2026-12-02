@@ -28,8 +28,10 @@
 //! - §11.6.2: S(IFS request N) announces the SENDER's new receive size;
 //!   the peer replies S(IFS response N). libccid always opens with
 //!   `00 C1 01 FE` — answered D1 FE, our send limit becomes 254.
-//! - §11.6.3: chaining — all blocks of one chain share N(S); M=1 means
-//!   more to follow; the receiver ACKs chain pieces with R(N(R)).
+//! - §11.6.2.2: chaining — N(S) alternates after EVERY I-block; M=1 means
+//!   more to follow; the receiver ACKs a chain piece with R(N(R)) = !N(S),
+//!   and the next piece carries that N(S) (openct `proto-t1.c` advances
+//!   its chain only on a DIFFERENT N(R) — a same-number ACK is "resend").
 //! - §11.6.2 WTX: the responder needing more than BWT sends
 //!   S(WTX request m); the initiator grants S(WTX response m) and waits
 //!   m × BWT. Without this, card ops slower than the host's BWT
@@ -307,21 +309,18 @@ impl T1Endpoint {
             Some(Pcb::I { ns, more, nr: _ }) => {
                 let _ = nad;
                 if ns != self.host_ns {
-                    // #101 retry-idempotence: after a completed chain the
-                    // only legal carrier of the OLD ns is a retransmission
-                    // (our answer was lost). Serve the cache — the old
-                    // R(N(R),0) answer made libccid resend in a loop.
-                    if Some(ns) == self.retry_ns {
-                        if more {
-                            // duplicate chain piece: re-ACK (§11.6.3),
-                            // never re-append to the (already consumed) chain.
-                            return FeedResult::Immediate(block(r_pcb(ns, 0), &[]));
-                        }
+                    // Not the piece we expect. After a COMPLETED chain the
+                    // only legal carrier of the old ns is a retransmission of
+                    // the final piece (our answer was lost): serve the cache
+                    // (#101 retry-idempotence — never re-execute the APDU).
+                    if Some(ns) == self.retry_ns && !more {
                         if let Some(frame) = &self.retry_first_frame {
                             return FeedResult::Immediate(frame.clone());
                         }
                     }
-                    // Sequence violation → request retransmission (§11.5.3).
+                    // §11.6.3.2 Rule 5: R(N(R)) requests I(N(S) = N(R)). This
+                    // is also the re-ACK of a chain piece whose R was lost
+                    // (host_ns = ns ^ 1): never re-append it.
                     return FeedResult::Immediate(block(r_pcb(self.host_ns, 0), &[]));
                 }
                 if inf.len() > self.host_ifsd {
@@ -331,11 +330,16 @@ impl T1Endpoint {
                     return self.bad_block();
                 }
                 let _ = self.recv_chain.extend_from_slice(inf);
-                if more {
-                    // §11.6.3: ACK chain pieces with R(N(R)) = same ns.
-                    return FeedResult::Immediate(block(r_pcb(ns, 0), &[]));
-                }
+                // §11.6.2.2 (openct proto-t1.c, R-block branch): N(S)
+                // alternates after EVERY I-block, chained or not. A chained
+                // piece is acknowledged with R(N(R)) = !N(S), and the host
+                // advances only when N(R) differs from the N(S) it just sent
+                // — a same-number ACK means "send that piece again", which is
+                // how every chained APDU used to livelock (2026-12-02).
                 self.host_ns ^= 1;
+                if more {
+                    return FeedResult::Immediate(block(r_pcb(self.host_ns, 0), &[]));
+                }
                 let apdu = core::mem::replace(&mut self.recv_chain, Vec::new());
                 FeedResult::Apdu(apdu)
             }
@@ -495,10 +499,10 @@ impl T1Endpoint {
             self.send_chain.remove(0);
         }
         let b = block(i_pcb(self.ns, more, self.host_ns), &inf);
-        if !more {
-            // §11.6.3: N(S) toggles after the final block of the chain.
-            self.ns ^= 1;
-        }
+        // §11.6.2.2: N(S) alternates after every I-block, chained or not —
+        // the host ACKs each piece with R(N(R)) = !N(S) and rejects a second
+        // block carrying the same N(S) ("wrong nr", proto-t1.c).
+        self.ns ^= 1;
         self.last_sent = Some(b.clone());
         Some(b)
     }
@@ -841,14 +845,17 @@ mod tests {
         // with R(N(R), other-error=1) — never silently truncated.
         let mut ep = T1Endpoint::new();
         let piece = [0xAA; 32];
-        for _ in 0..MAX_RELAY / 32 {
-            match ep.feed(&host_i(0, true, 0, &piece)) {
-                FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(0, 0)),
+        let n = MAX_RELAY / 32;
+        for i in 0..n {
+            let ns = (i & 1) as u8;
+            match ep.feed(&host_i(ns, true, 0, &piece)) {
+                FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(ns ^ 1, 0)),
                 other => panic!("expected chain ACK, got {other:?}"),
             }
         }
-        match ep.feed(&host_i(0, true, 0, &[0xBB])) {
-            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(0, 1)),
+        let last_ns = (n & 1) as u8;
+        match ep.feed(&host_i(last_ns, true, 0, &[0xBB])) {
+            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(last_ns, 1)),
             other => panic!("expected R(other-error) on overflow, got {other:?}"),
         }
     }
@@ -891,21 +898,28 @@ mod tests {
     #[test]
     fn host_chain_is_acked_then_assembled() {
         let mut ep = T1Endpoint::new();
-        // §11.6.3: chain pieces share N(S); M=1 until the last.
+        // §11.6.2.2 / proto-t1.c: N(S) alternates per piece; each chained
+        // piece is ACKed with R(N(R)) = !N(S) and the next piece carries it.
         let p1 = vec![0xAA; 32];
         let p2 = vec![0xBB; 8];
+        let p3 = vec![0xCC; 3];
         match ep.feed(&host_i(0, true, 0, &p1)) {
+            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(1, 0), "ACK = R(!N(S))"),
+            other => panic!("expected R-ACK, got {other:?}"),
+        }
+        match ep.feed(&host_i(1, true, 0, &p2)) {
             FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(0, 0)),
             other => panic!("expected R-ACK, got {other:?}"),
         }
-        match ep.feed(&host_i(0, false, 0, &p2)) {
-            FeedResult::Apdu(mut a) => {
-                a.truncate(40);
-                assert_eq!(a.as_slice(), &[p1.as_slice(), p2.as_slice()].concat());
-            }
+        match ep.feed(&host_i(0, false, 0, &p3)) {
+            FeedResult::Apdu(a) => assert_eq!(
+                a.as_slice(),
+                &[p1.as_slice(), p2.as_slice(), p3.as_slice()].concat(),
+                "no piece dropped, no piece duplicated"
+            ),
             other => panic!("expected Apdu, got {other:?}"),
         }
-        // next host block must carry the toggled ns
+        // N(S) alternated three times: the next host block carries ns = 1.
         match ep.feed(&host_i(1, false, 0, &[0x00])) {
             FeedResult::Apdu(_) => {}
             other => panic!("expected Apdu after toggle, got {other:?}"),
@@ -932,19 +946,19 @@ mod tests {
         assert_eq!(first[1], i_pcb(0, true, 1), "first block: M=1, 254B INF");
         assert_eq!(first[2], 254);
 
-        // host R-ACKs → second block finishes the chain
-        let ack = block(r_pcb(0, 0), &[]);
+        // host R-ACKs with R(!N(S)) → second block carries the toggled N(S)
+        let ack = block(r_pcb(1, 0), &[]);
         match ep.feed(&ack) {
             FeedResult::Immediate(second) => {
-                assert_eq!(second[1], i_pcb(0, false, 1));
+                assert_eq!(second[1], i_pcb(1, false, 1));
                 assert_eq!(second[2], 46);
             }
             other => panic!("expected chain tail, got {other:?}"),
         }
-        // our ns toggled for the next exchange
+        // N(S) alternated twice: the next exchange starts at ns = 0
         ep.feed(&host_i(1, false, 0, &[0x00]));
         let tail = ep.card_response(&[0x90, 0x00], 5);
-        assert_eq!(tail[1], i_pcb(1, false, 0));
+        assert_eq!(tail[1], i_pcb(0, false, 0));
     }
 
     #[test]
@@ -981,29 +995,30 @@ mod tests {
             other => panic!("expected deferred I-block, got {other:?}"),
         }
 
-        // chained 33-byte APDU: I#1(ns=1, M=1, 32B) → R-ACK
+        // chained 33-byte APDU, proto-t1.c numbering: I#1(ns=1, M=1, 32B)
+        // → R(0); I#2 carries ns=0.
         let p1 = vec![0x84, 0xE6, 0x02, 0x00, 0x1B];
         let p1b = [p1.as_slice(), &[0xAA; 27][..]].concat();
         match ep.feed(&host_i(1, true, 0, &p1b[..32])) {
-            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(1, 0)),
+            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(0, 0)),
             other => panic!("expected chain R-ACK, got {other:?}"),
         }
-        // I#2(ns=1, M=0, 1B) → assembled 33-byte APDU
-        match ep.feed(&host_i(1, false, 0, &[0xBB])) {
+        // I#2(ns=0, M=0, 1B) → assembled 33-byte APDU
+        match ep.feed(&host_i(0, false, 0, &[0xBB])) {
             FeedResult::Apdu(a) => assert_eq!(a.len(), 33),
             other => panic!("expected assembled Apdu, got {other:?}"),
         }
-        // fast answer: I(ns=1, nr=0) — ns must be 1 (toggled once, above)
+        // fast answer: I(ns=1, nr=1) — host_ns toggled per piece
         let rsp = ep.card_response(&[0x90, 0x00], 30);
-        assert_eq!(rsp[1], i_pcb(1, false, 0));
+        assert_eq!(rsp[1], i_pcb(1, false, 1));
 
-        // and the NEXT exchange still alternates cleanly
-        match ep.feed(&host_i(0, false, 1, &[0x00, 0xC0, 0x00, 0x00, 0x00])) {
+        // and the NEXT exchange still alternates cleanly (host ns = 1)
+        match ep.feed(&host_i(1, false, 1, &[0x00, 0xC0, 0x00, 0x00, 0x00])) {
             FeedResult::Apdu(_) => {}
             other => panic!("expected Apdu after dance, got {other:?}"),
         }
         let tail = ep.card_response(&[0x90, 0x00], 5);
-        assert_eq!(tail[1], i_pcb(0, false, 1));
+        assert_eq!(tail[1], i_pcb(0, false, 0));
     }
 
     /// An empty card payload (failed exchange answered by an error
@@ -1140,28 +1155,42 @@ mod tests {
     }
 
     #[test]
-    fn retransmitted_chain_piece_after_completion_re_acks() {
-        // Duplicate MID-chain piece after the chain completed: re-ACK
-        // it (§11.6.3) without re-appending — then the duplicate final
-        // piece still replays the cached answer.
+    fn retransmitted_chain_piece_is_re_acked_without_re_append() {
+        // Our R-ACK of piece #1 is lost: the host re-sends piece #1 (still
+        // carrying ns=0 while we expect 1). Re-ACK with the same R and never
+        // append it twice; piece #2 then assembles exactly p1 + p2.
         let mut ep = T1Endpoint::new();
         let p1 = vec![0xAA; 32];
         let p2 = vec![0xBB; 8];
         match ep.feed(&host_i(0, true, 0, &p1)) {
-            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(0, 0)),
+            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(1, 0)),
             other => panic!("expected chain ACK, got {other:?}"),
         }
-        match ep.feed(&host_i(0, false, 0, &p2)) {
+        match ep.feed(&host_i(0, true, 0, &p1)) {
+            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(1, 0), "re-ACK, no re-append"),
+            other => panic!("duplicate chain piece must re-ACK, got {other:?}"),
+        }
+        match ep.feed(&host_i(1, false, 0, &p2)) {
+            FeedResult::Apdu(a) => assert_eq!(a.len(), 40, "p1 counted once"),
+            other => panic!("expected Apdu, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn retransmitted_final_piece_after_completion_replays_cache() {
+        // Duplicate FINAL piece after the chain completed: the cached answer
+        // is replayed, never re-executed and never re-appended.
+        let mut ep = T1Endpoint::new();
+        let p1 = vec![0xAA; 32];
+        let p2 = vec![0xBB; 8];
+        ep.feed(&host_i(0, true, 0, &p1));
+        match ep.feed(&host_i(1, false, 0, &p2)) {
             FeedResult::Apdu(_) => {}
             other => panic!("expected Apdu, got {other:?}"),
         }
         let first = ep.card_response(&[0x90, 0x00], 5);
 
-        match ep.feed(&host_i(0, true, 0, &p1)) {
-            FeedResult::Immediate(r) => assert_eq!(r[1], r_pcb(0, 0), "re-ACK, no re-append"),
-            other => panic!("duplicate chain piece must re-ACK, got {other:?}"),
-        }
-        match ep.feed(&host_i(0, false, 0, &p2)) {
+        match ep.feed(&host_i(1, false, 0, &p2)) {
             FeedResult::Immediate(replay) => assert_eq!(replay, first),
             other => panic!("duplicate final piece must replay cache, got {other:?}"),
         }
