@@ -981,7 +981,16 @@ impl<D: SlotDriver, P: ReaderProfile> CcidHandlerCore<D, P> {
         // fail (WUPA is only valid from IDLE/HALT, not READY).
         // pcscd does PowerUp→PowerDown→PowerUp as a warm reset sequence,
         // so the next PowerUp must succeed.
-        self.slot_state = SlotState::PresentInactive;
+        //
+        // Only a slot that holds a card falls back to present+inactive.
+        // An Absent slot stays Absent: promoting it unconditionally made
+        // the reader advertise a card after every IccPowerOff (pcscd sends
+        // one on each restart) until a card was inserted and removed —
+        // check_card_change() only reconciles on a presence CHANGE
+        // (review of #584/#585, 2026-12-02).
+        if !matches!(self.slot_state, SlotState::Absent) {
+            self.slot_state = SlotState::PresentInactive;
+        }
         if P::CONTACT {
             // Contact readers drop back to the T=0 default protocol
             // (pinned by the firmware suite: GetParameters after PowerOff

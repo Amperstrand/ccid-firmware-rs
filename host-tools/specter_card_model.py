@@ -212,7 +212,9 @@ class MemoryCardModel:
         if op == b"\x01\x00":          # SECURE_RANDOM
             return OP_SUCCESS + os.urandom(32)
         if op == b"\x03\x00":          # PIN_STATUS
-            return OP_SUCCESS + bytes([self.pin_status, 3, 3])
+            # (attempts_left, attempts_max, pin_status) — the order the
+            # wallet's SecureApplet.get_pin_status() unpacks.
+            return OP_SUCCESS + bytes([3, 3, self.pin_status])
         if op == b"\x05\x01":          # SET_SECRET
             self.secret = data
             return OP_SUCCESS
