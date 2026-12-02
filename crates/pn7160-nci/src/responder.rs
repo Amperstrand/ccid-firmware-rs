@@ -51,7 +51,8 @@ pub fn answer(capdu: &[u8], out: &mut Buf) {
                 0
             };
             let end = (5 + lc).min(capdu.len());
-            let aid = &capdu[5..end];
+            // A bare 4-byte header gives end == len == 4: no AID, not a panic.
+            let aid = capdu.get(5..end).unwrap_or(&[]);
             if *aid == ISD_AID {
                 fci(out);
                 let _ = out.extend_from_slice(&[0x90, 0x00]);
@@ -97,6 +98,20 @@ mod tests {
         v.extend_from_slice(&[0x00, 0xA4, 0x04, 0x00, aid.len() as u8]);
         v.extend_from_slice(aid);
         v
+    }
+
+    #[test]
+    fn four_byte_select_is_6a82_not_a_panic() {
+        // A bare 4-byte header is a legal C-APDU; `&capdu[5..end]` with
+        // end == len == 4 used to panic here (review of #542, 2026-12-02) —
+        // reachable by any reader in RF range.
+        for header in [[0x00, 0xA4, 0x04, 0x00], [0x00, 0xA4, 0x00, 0x00]] {
+            assert_eq!(answer_bytes(&header), vec![0x6A, 0x82]);
+        }
+        let full = select(&ISD_AID);
+        for cut in 1..full.len() {
+            let _ = answer_bytes(&full[..cut]);
+        }
     }
 
     #[test]
