@@ -35,13 +35,15 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      # submodules REQUIRED (AGENTS Gotcha): the [patch] tables carry
-      # path deps into vendor/ (stm32f469i-disc) — an empty vendor/
-      # checkout breaks cargo metadata (the synopsys path-patch era's
-      # first CI run failed exactly there).
+      # No submodules needed here (corrected 2026-12-02; the earlier comment
+      # said they were REQUIRED for the [patch] tables). vendor/ is IN-TREE —
+      # 28 tracked files, no gitlink — and the only submodules in the tree
+      # are the quote-only reference/ sources that specquotes.toml reads.
+      # This job is not exercised by PR CI: re-check `git ls-files -s |
+      # awk '$1==160000'` before relying on that again.
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: cargo-deny (advisories, licenses, bans, sources)
         uses: EmbarkStudios/cargo-deny-action@v2
