@@ -371,7 +371,13 @@ impl T1Endpoint {
                 FeedResult::Immediate(rsp)
             }
             SKind::Abort => {
+                // The abort ends the chained exchange in BOTH directions:
+                // drop the staged answer too, or a WTX grant that is
+                // still in flight delivered the aborted card answer
+                // (found 2026-12-02).
                 self.recv_chain.clear();
+                self.send_chain.clear();
+                self.wtx_pending = false;
                 let rsp = block(s_pcb(SKind::Abort, true), inf);
                 self.last_sent = Some(rsp.clone());
                 FeedResult::Immediate(rsp)
@@ -393,14 +399,19 @@ impl T1Endpoint {
         match kind {
             SKind::Wtx if self.wtx_pending => {
                 // Host granted the WTX: send the deferred first block.
+                // Rule 3: an I-block follows the grant. When the card
+                // exchange yielded nothing there is no staged chain, and
+                // this used to answer R(NAK, EDC) with ns un-toggled
+                // (`00 91 00 91`, found 2026-12-02) — an error block
+                // where the host engine waits for an I-block.
                 self.wtx_pending = false;
-                if let Some(b) = self.take_next_chain_block() {
-                    // The real answer supersedes the WTX request as the
-                    // cached replay frame (#101).
-                    self.retry_first_frame = Some(b.clone());
-                    return FeedResult::Immediate(b);
-                }
-                self.bad_block()
+                let b = self
+                    .take_next_chain_block()
+                    .unwrap_or_else(|| self.final_empty_block());
+                // The real answer supersedes the WTX request as the
+                // cached replay frame (#101).
+                self.retry_first_frame = Some(b.clone());
+                FeedResult::Immediate(b)
             }
             _ => {
                 let _ = inf;
@@ -977,6 +988,56 @@ mod tests {
     /// a >150ms exchange does the S(WTX) dance, then the host sends a
     /// CHAINED I-block pair (33-byte INSTALL[FOR LOAD] > ifsc=32). The
     /// whole dance must keep ns/nr bookkeeping per proto-t1.c rules.
+    /// A slow exchange whose card answer is EMPTY: the WTX grant must be
+    /// followed by the I-block (Rule 3), not by R(NAK, EDC). Until
+    /// 2026-12-02 this answered `00 91 00 91` and left ns un-toggled.
+    #[test]
+    fn wtx_grant_with_empty_card_answer_sends_the_iblock() {
+        let mut ep = T1Endpoint::new();
+        match ep.feed(&host_i(0, false, 0, &[0x00])) {
+            FeedResult::Apdu(_) => {}
+            other => panic!("expected Apdu, got {other:?}"),
+        }
+        let wtx = ep.card_response(&[], 1_500);
+        assert_eq!(wtx[1], s_pcb(SKind::Wtx, false));
+        let grant = block(s_pcb(SKind::Wtx, true), &[0x02]);
+        match ep.feed(&grant) {
+            FeedResult::Immediate(b) => {
+                assert_eq!(b[1], i_pcb(0, false, 1), "the I-block follows the grant");
+                assert_eq!(b[2], 0, "empty INF");
+            }
+            other => panic!("expected the deferred I-block, got {other:?}"),
+        }
+        assert_eq!(ep.debug_ns(), (1, 1), "ns consumed by the I-block");
+    }
+
+    /// S(ABORT request) during a pending WTX drops the staged answer: a
+    /// WTX grant still in flight must not deliver the aborted card
+    /// answer (it did until 2026-12-02: `00 10 02 90 00 82`).
+    #[test]
+    fn abort_during_pending_wtx_drops_the_staged_answer() {
+        let mut ep = T1Endpoint::new();
+        match ep.feed(&host_i(0, false, 0, &[0x00])) {
+            FeedResult::Apdu(_) => {}
+            other => panic!("expected Apdu, got {other:?}"),
+        }
+        let wtx = ep.card_response(&[0x90, 0x00], 1_500);
+        assert_eq!(wtx[1], s_pcb(SKind::Wtx, false));
+        match ep.feed(&block(s_pcb(SKind::Abort, false), &[])) {
+            FeedResult::Immediate(r) => assert_eq!(r[1], s_pcb(SKind::Abort, true)),
+            other => panic!("expected S(ABORT response), got {other:?}"),
+        }
+        let grant = block(s_pcb(SKind::Wtx, true), &[0x02]);
+        match ep.feed(&grant) {
+            // Unsolicited S-response after the abort: retransmit the
+            // last block (the ABORT response) — never the aborted answer.
+            FeedResult::Immediate(r) => {
+                assert_eq!(r[1], s_pcb(SKind::Abort, true), "no stale card answer")
+            }
+            other => panic!("expected retransmit of the ABORT response, got {other:?}"),
+        }
+    }
+
     #[test]
     fn wtx_dance_then_chained_apdu_keeps_sequence() {
         let mut ep = T1Endpoint::new();
