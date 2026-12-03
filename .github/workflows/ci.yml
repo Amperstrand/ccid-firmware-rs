@@ -194,7 +194,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
+      # The specquotes config below is the ONLY reader of the reference/
+      # submodules, and both live on third-party git servers that have
+      # refused connections twice in six days (11-27 gitea.osmocom.org 502,
+      # 12-02 salsa.debian.org connect failure). Fetch them here, retried —
+      # every other job checks out with submodules: false and never
+      # depends on those hosts.
+      - name: Fetch reference submodules (third-party hosts; retried)
+        run: |
+          for attempt in $(seq 1 18); do
+            git submodule update --init --recursive && break
+            [ "$attempt" = 18 ] && exit 1
+            sleep 10
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -257,7 +270,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
       
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -336,7 +349,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -459,7 +472,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: Install host build deps
         run: |
@@ -708,7 +721,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: Install host build deps
         run: |
@@ -870,7 +883,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
       
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -970,7 +983,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -1044,7 +1057,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
       
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -1081,7 +1094,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -1129,7 +1142,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master

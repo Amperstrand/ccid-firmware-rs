@@ -518,8 +518,9 @@ bench evidence §9 + PR #533):
 ## CI Testing Protocol
 
 
-CI lives in `.github/workflows/ci.yml`. All jobs check out with
-`submodules: true` (required — see Gotchas).
+CI lives in `.github/workflows/ci.yml`. Only the `specquotes` job fetches
+the reference submodules (retried — see Gotchas #1); every other job
+checks out with `submodules: false`.
 
 ### Rust toolchain policy (2026-10-12; FLEET STANDARD 2026-10-15) — the map and the why
 
@@ -1836,7 +1837,12 @@ incremental), `x86_64-unknown-linux-gnu/` 20G (host test artifacts),
 `release/` 4.2G, `.embuild/espressif` 11G (tools 6.7G + IDF copies +
 1.1G dist tarballs).
 
-**Safe-to-prune (owner-executed; nothing here is unique):**
+**Safe-to-prune (owner-executed; nothing here is unique):** *(2026-12-02:
+of this table only `debug/incremental` (~280 MB) still existed under
+`/root/.cargo-target`; the `.embuild` esp-idf copies and `dist/` are gone,
+and `scripts/host_hygiene.py` measures the whole cargo target dir at 7.6G.
+The disk's 92–98% is elsewhere — breakdown in
+`.omo/logs/disk-breakdown-2026-12-02.txt` when that scan finishes.)*
 
 | Path | Size | Why |
 |---|---|---|
@@ -1934,6 +1940,34 @@ artifacts and the briefs, not the git state).
    committing.
 
 The worktree-farm rules in section 2 apply unchanged at the new path.
+
+### 4. /tmp must stay 1777 — guard + audit watch on the bench host (2026-12-02)
+
+The runner host's `/tmp` was found reset from `1777` to `755 root:root`
+twice (by 11-26, and again by 12-02); four Fuzz Nightly runs died at
+`mktemp -d` (Permission denied) and nothing recorded who did it. Two
+root-level guards now live on ai-legion:
+
+- `tmp-mode-guard.timer` — every 5 minutes runs `systemd-tmpfiles --create
+  /etc/tmpfiles.d/zz-tmp-mode.conf` (`z /tmp 1777 root root -`). The OS's
+  own `D /tmp 1777` line is applied only under `--create`, which otherwise
+  runs at boot alone (the periodic clean timer runs `--clean`).
+- auditd syscall rules (`-a always,exit -F arch=b64|b32 -S chmod,fchmod,
+  fchmodat,chown,fchown,lchown,fchownat,setxattr,… -F path=/tmp -k
+  tmp-mode`, in `/etc/audit/rules.d/90-tmp-mode.rules`). Deliberately NOT
+  `-w /tmp -p a`: a path watch on a directory also fires for every file
+  CREATED inside it — 8,923 events in 100 minutes on this host, against
+  a 5-log rotation budget, i.e. it would rotate its own evidence away.
+  Two traps met on the way: the syscall name `fchownat2` is unknown to
+  this kernel's audit and makes the WHOLE file fail to load (`auditctl
+  -R` exit 1 → zero rules, silently if the exit code is piped away).
+
+If `/tmp` is ever `755` again, read `ausearch -k tmp-mode -i` FIRST — it
+names the process — and do not just re-chmod. Re-verify the watch with the
+two-direction test: `chmod 1777 /tmp` must add an event under the key; a
+chmod on a file INSIDE `/tmp` must not. (The fuzz job also
+self-heals with a `::warning::`, PR #625; that keeps the nightly green, the
+audit log is what finds the culprit.)
 
 ## Session Lessons: PN7160 Card Path + Reader Fuzzing (2026-10-09)
 
@@ -2487,17 +2521,29 @@ block for a few seconds.
 
 ## Known Gotchas
 
-### 1. Submodule init is required
+### 1. Submodules: only the specquotes jobs fetch them
 
-CI checks out with `submodules: true`. Locally, after cloning or pulling a
-branch that touches `reference/osmo-ccid-firmware/` or any `vendor/` crate:
+Corrected 2026-12-02. This used to say CI checks out with
+`submodules: true` everywhere and that builds fail without it — neither
+was still true. The only gitlinks in the tree are the two quote-only
+reference sources (`reference/CCID` on salsa.debian.org,
+`reference/osmo-ccid-firmware` on gitea.osmocom.org), and the only reader
+of them is `specquotes.toml`. So exactly two jobs fetch them —
+`ci.yml: specquotes` and `spec-quote-drift.yml` — with a retry on the
+fetch, because both hosts are third-party and took CI down twice in six
+days (11-27 gitea 502, 12-02 salsa connect failure). Every other job
+checks out with `submodules: false`: `vendor/` is in-tree (28 tracked
+files, no gitlink), and no build or test reads `reference/`. A new
+submodule on another host belongs in that retried step, not in every
+checkout. Verify the gitlink set with `git ls-files -s | awk '$1==160000'`.
+
+Locally, before running the specquotes check:
 
 ```bash
 git submodule update --init --recursive
 ```
 
-Without this, builds fail on missing `[patch]` paths and missing reference
-spec files.
+Builds and tests do not need it.
 
 ### 2. st-flash soft reset leaves stale USB PHY state (issue #22)
 
