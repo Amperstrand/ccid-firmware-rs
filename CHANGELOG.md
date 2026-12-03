@@ -1,5 +1,26 @@
 ## [Unreleased]
 
+### Added — #633: the pcscd lane runs the firmware's real T=1 endpoint
+
+- The simulator's T=1 card side can now be the firmware's own `t1.rs`
+  (`gempc_sim.py --t1 rust`, the `t1_endpoint_stdio` example) instead of
+  the Python twin — a port that agreed with the firmware while both were
+  wrong (#628, #631). Every lane test runs on both backends through a
+  real pcscd; CI builds the example and fails rather than skips. First
+  deliverable of the hardware-less testing roadmap (#632).
+
+### Fixed — #631: the WTX grant must be followed by an I-block; ABORT drops the staged answer
+
+- A slow exchange with an EMPTY card answer answered the host's WTX
+  grant with `R(NAK, EDC)` (`00 91 00 91`, N(S) un-toggled) where
+  ISO 7816-3 Rule 3 requires an I-block — an error block where the host
+  engine waits for data.
+- `S(ABORT request)` during a pending WTX cleared only the receive
+  chain, so a WTX grant still in flight delivered the ABORTED card
+  answer. ABORT now drops the staged answer too.
+- Both found by running the review's proposed scenarios against the real
+  endpoint (#630); both tests fail on the old logic with those bytes.
+
 ### Fixed — #628: T=1 chained I-blocks used the wrong numbering (every APDU over the host's IFSC livelocked)
 
 - The GemPC-emulation endpoint acknowledged a chained I-block with its
