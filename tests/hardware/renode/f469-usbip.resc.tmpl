@@ -1,0 +1,30 @@
+:name: ccid-firmware F469 rig - the real ELF over Renode USB/IP
+:description: The unmodified ccid-firmware ELF (F469 + Cherry profile) on the minimal STM32F469I-DISCO platform. The USB block is opendm40's USB.DWC2_OTG (MIT, emu/peripherals/DWC2_OTG*.cs merged into dwc2-models.cs by run_f469_usbip.py), CID forced to the real-F469 0x1200. Its USB/IP server is started from the monitor (peripherals/DWC2_OTG_USBIP.cs); the host attaches it with usbip and the system pcscd picks the reader up by hotplug.
+# Rendered by tests/hardware/renode/run_f469_usbip.py - do not edit.
+# Renode's `using` / `include` need ABSOLUTE paths, hence the rendered copy
+# in the per-run work dir. Monitor syntax notes (Renode 1.17.1, bench-proven
+# 2026-12-03): never put a triple quote inside a comment (the tokenizer
+# scans for it before stripping comments and mis-joins the next lines);
+# echo does not interpolate variables.
+logFile @{{RENODE_LOG}}
+# The C# model is compiled by Renode in-process (bundled Roslyn) and must be
+# included BEFORE machine LoadPlatformDescription so USB.DWC2_OTG is a known
+# type. The stock Renode model (USB.DesignWare_USB_OTG) is NOT used: its
+# INEPTFSAV (DTXFSTS) reporting wedges the synopsys-usb-otg driver's EP0.
+include @{{MODEL}}
+using sysbus
+mach create "f469-ccid"
+machine LoadPlatformDescription @{{REPL}}
+cpu PerformanceInMips 168
+sysbus LoadELF @{{ELF}}
+# FIDELITY HOOK: the model hard-wires core id 0x2300 (DWC2_OTG.cs,
+# Registers.CoreID). The real F469 OTG_FS answers 0x1200 and the firmware's
+# F469 path keys on it (synopsys-usb-otg fork, bus.rs), so override CID reads.
+sysbus.usb1 AddAfterReadDoubleWordHook 0x3C "value = 0x1200"
+# --trace only (empty otherwise): register-write hooks + model log level 2.
+{{TRACE}}
+# Let the firmware bring the USB block up (PHY reset, core init, endpoints)
+# before the USB/IP server resets the bus and starts serving the host.
+emulation RunFor "0.3"
+sysbus.usb1 StartUSBIPServer {{USBIP_PORT}}
+start
