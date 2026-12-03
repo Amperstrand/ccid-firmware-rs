@@ -165,10 +165,10 @@ jobs:
               - 'tests/hardware/nfc/conformance_sim.py'
               - 'tests/hardware/nfc/vpicc_table.py'
               - 'tests/hardware/nfc/fwt_arm_probe.py'
-              # The whole ccid-service crate, not only t1.rs: the lane's
-            # `--t1 rust` backend runs that crate's real endpoint (the
-            # t1_endpoint_stdio example).
-            - 'crates/ccid-service/**'
+                # The whole ccid-service crate, not only t1.rs: the lane's
+              # `--t1 rust` backend runs that crate's real endpoint (the
+              # t1_endpoint_stdio example).
+              - 'crates/ccid-service/**'
               - 'crates/ccid-transport-serial/**'
               - '.github/workflows/ci.yml'
             spec:
