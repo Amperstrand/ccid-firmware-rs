@@ -1753,9 +1753,16 @@ no bench. Stock-take, research and roadmap: issue #632.
   ENUMERATES with the production libccid — under Renode 1.17.1 with
   opendm40's `USB.DWC2_OTG` model (MIT, pinned) it serves the running
   system pcscd over Renode's USB/IP by hotplug (card-less status,
-  GET_FEATURE_REQUEST, Escape 0xD0 proven; NOT the card side / slot-change
-  interrupt). One command: `python3 tests/hardware/renode/run_f469_usbip.py`
-  (README there; CI leg `renode-usb.yml`, workflow_dispatch only). The
+  GET_FEATURE_REQUEST, Escape 0xD0 proven). `--card` gives the contact
+  path a card: a host-side ISO 7816-3 card (`iso7816_card.py`) on USART2
+  with Renode's built-in DWT and a GPIO sink on PWR/RST — the unmodified
+  firmware reads its ATR and relays T=1 APDUs through the system pcscd
+  (SELECT → 9000, GET DATA CPLC). The card bytes ride the Renode monitor
+  at ~0.1 s per byte (the proper fix is a socket-driven C# UART — not
+  done); NOT covered: T=0, chained/long blocks, ORE under bursts, the
+  slot-change interrupt. One command:
+  `python3 tests/hardware/renode/run_f469_usbip.py [--card]` (README
+  there; CI leg `renode-usb.yml`, workflow_dispatch only). The
   ESP32 m5stick image under Espressif's QEMU still boots, not yet talking.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.

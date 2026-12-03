@@ -1,0 +1,16 @@
+# Card-present additions (run_f469_usbip.py --card): inserted by render_rig()
+# into f469-usbip.resc right before the USB/IP bring-up - do not edit.
+# Monitor syntax notes as in f469-usbip.resc.tmpl: never put a triple quote
+# inside a comment; echo does not interpolate variables.
+# Card present: PC2 PRES is HIGH = card present (smartcard.rs is_card_present).
+sysbus.gpioPortC OnGPIO 2 true
+# USART2 wire as the firmware sees it: every DR write is one byte towards the
+# card (TX is instant in the Renode UART model). No read hook: a DR write also
+# fires it with the stale value. firmware->card bytes leave through this log
+# line, card->firmware bytes enter through `sysbus.usart2 WriteChar` on the
+# monitor (iso7816_card.py).
+sysbus.usart2 AddAfterWriteDoubleWordHook 0x04 "self.InfoLog('CARDUART TX 0x{:X2}'.format(value))"
+# Space backend bytes in VIRTUAL time (2 ms each) so a block is never a
+# one-instant burst (the model keeps a queue but flags ORE, which the
+# firmware's receive_byte_timeout treats as fatal).
+sysbus.usart2 CharacterReceptionDelay "00:00:00.002"

@@ -25,8 +25,19 @@ clean "no card", GET_FEATURE_REQUEST advertises what the firmware's
 descriptor promises (FEATURE_CCID_ESC_COMMAND included), and Escape 0xD0
 returns the 28-byte diagnostics struct.
 
-NOT covered: the card side (ATR/APDU - Renode's UART.STM32_UART does not
-emulate USART2 smartcard mode) and interrupt-IN slot-change notifications.
+`--card` (card-present mode) puts a virtual ISO 7816-3 contact card in the
+slot: iso7816_card.py, a second process of this rig, plays the card (ATR
+after "VCC on + RST released", PPS echo, T=1 card role, a small answer
+table). The platform gains the Cortex-M DWT cycle counter and a GPIO sink
+on PWR/RST, USART2 is traced, and the card bridges the wire both ways over
+the Renode monitor (firmware->card through the log, card->firmware through
+`sysbus.usart2 WriteChar`: ~0.1 s PER BYTE, README). pcscd's own first
+power-up reads the ATR; the "card-less status" check is replaced by the
+rig's pyscard client: shared connect -> T=1, the ATR, SELECT by AID -> 9000,
+GET DATA CPLC -> the card's fixed bytes + 9000.
+
+NOT covered: T=0, chained/long T=1 blocks, ORE under bursts (card mode), and
+interrupt-IN slot-change notifications (both modes).
 
 SAFETY (shared bench host; encoded below, locked by the unit tests):
   * never touches pcscd, kernel modules, system config or packages - a
@@ -35,7 +46,8 @@ SAFETY (shared bench host; encoded below, locked by the unit tests):
     wall-clock watchdog detaches and fails the run when exceeded); the
     `stm32-ccid` place and the bench flock are held for the whole attached
     window;
-  * kills only the Renode it started, by PID - never a name pattern.
+  * kills only the Renode (and, in card mode, the card process) it started,
+    by PID - never a name pattern.
 
 Exit codes: 0 all checks PASS and cleanup verified; 1 a check failed, the
 wall-clock cap tripped, or cleanup could not be verified; 2 prerequisite
@@ -97,6 +109,22 @@ ELF_MUST_CONTAIN = (b"Cherry GmbH", b"SmartTerminal ST-2xxx")
 DEFAULT_USBIP_PORT = 3240
 DEFAULT_TELNET_PORT = 4567
 MAX_ATTACH_SECONDS = 600
+# Card-less, the reader lists as soon as pcscd opened it. In card mode pcscd
+# lists it only after its first power-up read the card's ATR (pcsc-lite 2.0.3
+# readerfactory.c RFWaitForReaderInit), ~0.1 s per ATR byte on this wire.
+READER_TIMEOUT_S = 30
+READER_TIMEOUT_CARD_S = 90
+# One SCardListReaders may legitimately wait for a reader's first power-up
+# (the ATR costs ~1.5 s on the card-mode wire); beyond this the daemon is stuck.
+READER_LIST_CALL_BOUND_S = 60
+
+# --card: the card process and the Renode pieces it needs (README.md).
+CARD_SCRIPT = HERE / "iso7816_card.py"
+CARD_PINS_CS = HERE / "card_pins.cs"
+CARD_REPL_TMPL = HERE / "stm32f469-card.repl.tmpl"
+CARD_HOOKS_TMPL = HERE / "card-hooks.resc.tmpl"
+CARD_READY_MARKER = "CARD READY"
+CARD_READY_TIMEOUT_S = 30.0
 
 # PC/SC v2 part 10 vocabulary. reference/pcsc-lite/src/PCSC/reader.h:
 #   :118 SCARD_CTL_CODE(code) = 0x42000000 + code
@@ -117,7 +145,34 @@ FEATURE_CCID_ESC_COMMAND = 0x13
 CLASS2_IOCTL_MAGIC = 0x330000
 CM_IOCTL_GET_FEATURE_REQUEST = 3400
 VENDOR_IFD_EXCHANGE = 1
+# reference/pcsc-lite/src/PCSC/pcsclite.h.in:
+#   :131 SCARD_E_NO_SMARTCARD 0x8010000C, :129 SCARD_E_SHARING_VIOLATION 0x8010000B
+#   :153 SCARD_E_READER_UNAVAILABLE 0x80100017, :151 SCARD_E_NOT_TRANSACTED 0x80100016
+#   :204 SCARD_E_COMM_DATA_LOST 0x8010002F, :217 SCARD_W_RESET_CARD 0x80100068
+#   :219 SCARD_W_REMOVED_CARD 0x80100069
+#   :243 SCARD_PROTOCOL_T1 0x0002, :250 SCARD_SHARE_SHARED 0x0002
+#   :253 SCARD_LEAVE_CARD 0x0000, :254 SCARD_RESET_CARD 0x0001
 SCARD_E_NO_SMARTCARD = 0x8010000C
+SCARD_E_SHARING_VIOLATION = 0x8010000B
+SCARD_E_READER_UNAVAILABLE = 0x80100017
+SCARD_E_NOT_TRANSACTED = 0x80100016
+SCARD_E_COMM_DATA_LOST = 0x8010002F
+SCARD_W_RESET_CARD = 0x80100068
+SCARD_W_REMOVED_CARD = 0x80100069
+SCARD_PROTOCOL_T1 = 0x0002
+SCARD_SHARE_SHARED = 0x0002
+SCARD_LEAVE_CARD = 0x0000
+SCARD_RESET_CARD = 0x0001
+# A connect is retried while one of these comes back: pcscd is still
+# power-cycling the card, or another client (the host's card detectors)
+# holds it for a moment.
+CONNECT_RETRY = (SCARD_E_NO_SMARTCARD, SCARD_E_READER_UNAVAILABLE, SCARD_E_SHARING_VIOLATION,
+                 SCARD_W_REMOVED_CARD)
+# A transmit that fails this way is retried once after a reconnect (the card
+# was reset or powered down underneath the handle - pcscd's idle power-off,
+# another client's reset).
+TRANSMIT_RETRY = (SCARD_W_RESET_CARD, SCARD_W_REMOVED_CARD, SCARD_E_NOT_TRANSACTED,
+                  SCARD_E_READER_UNAVAILABLE, SCARD_E_COMM_DATA_LOST, SCARD_E_NO_SMARTCARD)
 # crates/ccid-core/src/diagnostics.rs:48 SERIALIZED_SIZE = 28 (7 fields x 4 bytes, LE)
 DIAGNOSTICS_SIZE = 28
 
@@ -195,6 +250,24 @@ def pcsc():
     return scard
 
 
+_CARD_MODULE = None
+
+
+def card_module():
+    """iso7816_card.py (stdlib only), loaded lazily: the card's ATR, the
+    APDUs and the fixed answers the card checks assert - ONE place to be right."""
+    global _CARD_MODULE  # noqa: PLW0603 - a module cache, nothing else
+    if _CARD_MODULE is None:
+        mod = sys.modules.get("iso7816_card")
+        if mod is None:
+            spec = importlib.util.spec_from_file_location("iso7816_card", CARD_SCRIPT)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+        _CARD_MODULE = mod
+    return _CARD_MODULE
+
+
 def list_readers() -> list[str]:
     """Reader names of the pcscd named by PCSCLITE_CSOCK_NAME (forced in main)."""
     s = pcsc()
@@ -209,6 +282,30 @@ def list_readers() -> list[str]:
         return [str(r) for r in (rest[0] if rest else []) or []]
     finally:
         s.SCardReleaseContext(ctx)
+
+
+def list_readers_within(seconds: float) -> list[str]:
+    """list_readers() with a time bound. pcscd answers a reader list only
+    once every reader finished its first power-up (pcsc-lite 2.0.3
+    readerfactory.c RFWaitForReaderInit), so a slow card delays the answer
+    by design - but a daemon that never answers must not stall the rig."""
+    box: dict = {}
+
+    def work() -> None:
+        try:
+            box["readers"] = list_readers()
+        except Exception as e:  # noqa: BLE001 - re-raised on the calling thread
+            box["error"] = e
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise RigError(f"SCardListReaders did not answer within {seconds:.0f}s - pcscd's reader list is "
+                       "stuck (a reader is stuck in its first power-up)")
+    if "error" in box:
+        raise box["error"]
+    return box["readers"]
 
 
 def place_holder(place: str = PLACE) -> str | None:
@@ -258,6 +355,16 @@ def pid_is_renode(pid: int, launcher: str) -> bool:
     except OSError:
         return False
     return install.encode() in cmdline
+
+
+def pid_runs_script(pid: int, script: str) -> bool:
+    """True when `pid` is a live process whose command line names `script`
+    (the card process of a run this rig recorded)."""
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    return str(script).encode() in cmdline
 
 
 def kill_pid(pid: int) -> None:
@@ -363,8 +470,23 @@ def render(template: str, **values) -> str:
     return out
 
 
-def render_rig(workdir: Path, *, renode_dir: Path, elf: Path, usbip_port: int, trace: bool) -> dict[str, Path]:
-    """Write the rendered .repl/.resc (+ trace hooks) into `workdir`; absolute paths."""
+def insert_lines(text: str, anchor: str, new: str, before: bool = False) -> str:
+    """Insert the whole lines of `new` right before/after the ONE line that
+    equals `anchor` (exact match) - how card mode extends the card-less rig."""
+    lines = text.split("\n")
+    hits = [i for i, line in enumerate(lines) if line == anchor]
+    if len(hits) != 1:
+        raise RigError(f"anchor {anchor!r} found {len(hits)} times, want exactly 1")
+    at = hits[0] if before else hits[0] + 1
+    lines[at:at] = new.rstrip("\n").split("\n") if new.strip() else []
+    return "\n".join(lines)
+
+
+def render_rig(workdir: Path, *, renode_dir: Path, elf: Path, usbip_port: int, trace: bool,
+               card: bool = False) -> dict[str, Path]:
+    """Write the rendered .repl/.resc (+ trace hooks, + card pieces) into
+    `workdir`; absolute paths. Card-less output is exactly the card-less rig:
+    card mode appends to the .repl and inserts into the .resc (insert_lines)."""
     workdir.mkdir(parents=True, exist_ok=True)
     paths = {
         "model": workdir / "dwc2-models.cs",
@@ -376,17 +498,30 @@ def render_rig(workdir: Path, *, renode_dir: Path, elf: Path, usbip_port: int, t
         hooks = workdir / "trace-hooks.resc"
         hooks.write_text((HERE / "trace-hooks.resc.tmpl").read_text(encoding="utf-8"))
         trace_block = f"include @{hooks}\nrunMacro $USBTRACE\nlogLevel 2 sysbus.usb1"
-    paths["repl"].write_text(render(
+    repl = render(
         (HERE / "stm32f469-ccid.repl.tmpl").read_text(encoding="utf-8"),
-        STM32F4_REPL=renode_dir / STM32F4_REPL), encoding="utf-8")
-    paths["resc"].write_text(render(
+        STM32F4_REPL=renode_dir / STM32F4_REPL)
+    resc = render(
         (HERE / "f469-usbip.resc.tmpl").read_text(encoding="utf-8"),
         RENODE_LOG=workdir / "renode.log",
         TRACE=trace_block,
         MODEL=paths["model"],
         REPL=paths["repl"],
         ELF=elf,
-        USBIP_PORT=usbip_port), encoding="utf-8")
+        USBIP_PORT=usbip_port)
+    if card:
+        # The GPIO sink is a C# model: included, like the DWC2 model, BEFORE
+        # the platform is loaded. The hooks only need the peripherals to
+        # exist (they are monitor commands), so they sit right before the
+        # boot window, after the ELF is loaded like the card-less hooks.
+        paths["pins"] = workdir / "card_pins.cs"
+        paths["pins"].write_text(CARD_PINS_CS.read_text(encoding="utf-8"), encoding="utf-8")
+        repl = repl.rstrip("\n") + "\n\n" + render(CARD_REPL_TMPL.read_text(encoding="utf-8"))
+        resc = insert_lines(resc, f"include @{paths['model']}", f"include @{paths['pins']}")
+        resc = insert_lines(resc, 'emulation RunFor "0.3"',
+                            render(CARD_HOOKS_TMPL.read_text(encoding="utf-8")), before=True)
+    paths["repl"].write_text(repl, encoding="utf-8")
+    paths["resc"].write_text(resc, encoding="utf-8")
     return paths
 
 
@@ -562,6 +697,105 @@ def cargo_target_dir(repo_root: Path) -> Path | None:
         return None
 
 
+def pcsc_status_fields(rest) -> tuple:
+    """SCardStatus payload after the rv -> (state, protocol, atr bytes).
+    pyscard 2.x puts the reader NAME first ([name, state, protocol, atr]);
+    older builds return [state, protocol, atr]. Keyed on the type of the
+    first field - with the name-first layout a fixed [2] is the protocol."""
+    fields = [f for f in rest]
+    if fields and isinstance(fields[0], str):
+        fields = fields[1:]
+    return fields[0], fields[1], bytes(fields[2] or [])
+
+
+TRANSMIT_TRIES = 3
+
+
+def pcsc_card_session(reader: str, budget_s: float = 120.0) -> tuple[list[str], bool]:
+    """The rig's own pyscard client for card mode -> (evidence rows, ok):
+    shared connect -> protocol T=1; the ATR equals the card's ATR; SELECT by
+    AID -> 9000; GET DATA CPLC -> the card's fixed bytes + 9000.
+
+    Robust to the host's own card detectors (they poke every new reader): a
+    connect is retried while pcscd is busy with the card or another client
+    holds it for a moment (CONNECT_RETRY), and a transmit that fails because
+    the card was reset or powered down underneath the handle is retried
+    after a reconnect (TRANSMIT_RETRY). Both APDUs are idempotent reads."""
+    s = pcsc()
+    card = card_module()
+    rows: list[str] = []
+    ok = True
+    deadline = time.monotonic() + budget_s
+
+    def note(good: bool, line: str) -> None:
+        nonlocal ok
+        rows.append(("PASS " if good else "FAIL ") + line)
+        ok = ok and good
+
+    rv, rest = unwrap(s.SCardEstablishContext(s.SCARD_SCOPE_USER))
+    if rv != 0:
+        raise RigError(f"SCardEstablishContext failed: 0x{rv & 0xFFFFFFFF:08X}")
+    ctx = rest[0]
+    handle = None
+    try:
+        tries = []
+        while True:
+            t0 = time.monotonic()
+            rv, rest = unwrap(s.SCardConnect(ctx, reader, s.SCARD_SHARE_SHARED,
+                                             s.SCARD_PROTOCOL_T0 | s.SCARD_PROTOCOL_T1))
+            tries.append(f"0x{rv & 0xFFFFFFFF:08X} ({(time.monotonic() - t0) * 1000:.0f} ms)")
+            if rv == 0:
+                break
+            if rv not in CONNECT_RETRY or time.monotonic() > deadline:
+                note(False, "SCardConnect(shared, T0|T1) -> tries " + " ".join(tries))
+                return rows, False
+            time.sleep(0.5)
+        handle, protocol = rest[0], rest[1]
+        note(protocol == SCARD_PROTOCOL_T1,
+             f"SCardConnect(shared, T0|T1) -> rv=0x{rv & 0xFFFFFFFF:08X} active protocol={protocol} "
+             f"({'T=1' if protocol == SCARD_PROTOCOL_T1 else 'NOT T=1'}); tries {' '.join(tries)}")
+
+        t0 = time.monotonic()
+        rv, rest = unwrap(s.SCardStatus(handle))
+        state, _, atr = pcsc_status_fields(rest) if rv == 0 else (0, 0, b"")
+        note(rv == 0 and atr == card.ATR,
+             f"SCardStatus -> rv=0x{rv & 0xFFFFFFFF:08X} state=0x{state:X} "
+             f"ATR={hexs(atr)} ({len(atr)} bytes; the card's ATR is {hexs(card.ATR)}) "
+             f"{(time.monotonic() - t0) * 1000:.0f} ms")
+        rv, rest = unwrap(s.SCardGetAttrib(handle, s.SCARD_ATTR_ATR_STRING))
+        note(rv == 0 and bytes(rest[0] or []) == card.ATR,
+             f"SCardGetAttrib(SCARD_ATTR_ATR_STRING) -> rv=0x{rv & 0xFFFFFFFF:08X} "
+             f"ATR={hexs(bytes(rest[0] or []) if rest else b'')}")
+
+        for name, apdu, want in (("SELECT AID", card.SELECT_AID, card.SW_OK),
+                                 ("GET DATA CPLC", card.GET_DATA_CPLC, card.CPLC_DATA + card.SW_OK)):
+            for attempt in range(1, TRANSMIT_TRIES + 1):
+                t0 = time.monotonic()
+                rv, rest = unwrap(s.SCardTransmit(handle, s.SCARD_PCI_T1, list(apdu)))
+                resp = bytes(rest[0] if rest and rest[0] is not None else [])
+                ms = (time.monotonic() - t0) * 1000
+                if rv == 0:
+                    note(resp == want,
+                         f"SCardTransmit({name} {hexs(apdu)}) -> rv=0x{rv & 0xFFFFFFFF:08X} {ms:.0f} ms "
+                         f"response={hexs(resp)} (SW {hexs(resp[-2:])}); want {hexs(want)}")
+                    break
+                if rv not in TRANSMIT_RETRY or attempt == TRANSMIT_TRIES or time.monotonic() > deadline:
+                    note(False, f"SCardTransmit({name} {hexs(apdu)}) -> rv=0x{rv & 0xFFFFFFFF:08X} "
+                                f"{ms:.0f} ms response={hexs(resp)} (try {attempt})")
+                    break
+                rv2, rest2 = unwrap(s.SCardReconnect(handle, s.SCARD_SHARE_SHARED,
+                                                     s.SCARD_PROTOCOL_T0 | s.SCARD_PROTOCOL_T1,
+                                                     s.SCARD_RESET_CARD))
+                handle = rest2[0] if rv2 == 0 and rest2 else handle
+                rows.append(f"NOTE transmit rv=0x{rv & 0xFFFFFFFF:08X} -> SCardReconnect(RESET) "
+                            f"rv=0x{rv2 & 0xFFFFFFFF:08X}; retry {attempt + 1}")
+    finally:
+        if handle is not None:
+            s.SCardDisconnect(handle, s.SCARD_LEAVE_CARD)
+        s.SCardReleaseContext(ctx)
+    return rows, ok
+
+
 @dataclass
 class Check:
     name: str
@@ -581,9 +815,12 @@ class Rig:
     trace: bool
     lock_wait: float
     hold: float = 0.0
+    card: bool = False
     t0: float = field(default_factory=time.monotonic)
     proc: subprocess.Popen | None = None
     renode_pid: int | None = None
+    card_proc: subprocess.Popen | None = None
+    card_pid: int | None = None
     elf_resolved: Path | None = None
     files: dict = field(default_factory=dict)
     checks: list = field(default_factory=list)
@@ -635,13 +872,15 @@ class Rig:
             "renode_pid": self.renode_pid,
             "renode_exe": str(self.renode()), "usbip_port": self.usbip_port,
             "place_acquired": self.place_acquired,
+            "card_pid": self.card_pid, "card_script": str(CARD_SCRIPT),
         }
         (self.workdir / "state.json").write_text(json.dumps(state, indent=1))
 
     # ----------------------------------------------------------- preflight
     def preflight(self) -> None:
         self.workdir.mkdir(parents=True, exist_ok=True)
-        for name in ("renode.out", "renode.log", "renode.pid", "runner.log", "state.json"):
+        for name in ("renode.out", "renode.log", "renode.pid", "runner.log", "state.json",
+                     "card.out", "card.log"):
             (self.workdir / name).unlink(missing_ok=True)
         os.environ["PCSCLITE_CSOCK_NAME"] = SYSTEM_PCSCD_SOCK
         self.log(f"system pcscd socket: {SYSTEM_PCSCD_SOCK} (forced; pcscd itself is never touched)")
@@ -657,6 +896,13 @@ class Rig:
                                     "(the rig never starts or restarts it)")
         if importlib.util.find_spec("smartcard") is None:
             raise PrerequisiteError("pyscard is not importable (the rig installs nothing)")
+        if self.card:
+            missing = [str(p) for p in (CARD_SCRIPT, CARD_PINS_CS, CARD_REPL_TMPL, CARD_HOOKS_TMPL)
+                       if not p.is_file()]
+            if missing:
+                raise PrerequisiteError(f"card mode lacks {', '.join(missing)}")
+            self.log(f"card mode: virtual contact card {CARD_SCRIPT.name} (ATR {hexs(card_module().ATR)}, "
+                     "T=1; bytes bridged over the Renode monitor, ~0.1 s per byte)")
         exe = self.renode()
         if not os.access(exe, os.X_OK):
             raise PrerequisiteError(f"Renode not found at {exe} (set $RENODE; needs >= "
@@ -749,7 +995,7 @@ class Rig:
         sources = load_model_sources(src / OPENDM40_PERIPHERALS)
         text = merge_models(sources)
         self.files = render_rig(self.workdir, renode_dir=self.renode_dir, elf=self.elf_resolved,
-                                usbip_port=self.usbip_port, trace=self.trace)
+                                usbip_port=self.usbip_port, trace=self.trace, card=self.card)
         self.files["model"].write_text(text, encoding="utf-8")
         for p in self.files.values():
             if any(ch.isspace() for ch in str(p)):
@@ -828,6 +1074,86 @@ class Rig:
                 self.cleanup_lines.append(
                     f"FAIL pid {self.renode_pid} is not our Renode - left alone")
         self.cleanup_lines.append(f"STOPPED   renode pid {self.renode_pid} (gone={not self.renode_alive()})")
+
+    # ---------------------------------------------------------------- card
+    def start_card(self) -> None:
+        """The card process (card mode): started BEFORE the attach, so it is
+        tailing renode.out when pcscd's first power-up arrives. Own process
+        group; READY = tailing + monitor connected."""
+        cmd = [sys.executable, str(CARD_SCRIPT), "--monitor-port", str(self.telnet_port),
+               "--renode-out", str(self.workdir / "renode.out"), "--log", str(self.workdir / "card.log")]
+        self.log("starting card (own process group): " + " ".join(cmd))
+        with open(self.workdir / "card.out", "ab") as out:
+            self.card_proc = subprocess.Popen(cmd, cwd=self.workdir, stdin=subprocess.DEVNULL,
+                                              stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                              env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.card_pid = self.card_proc.pid
+        self.save_state()
+        deadline = time.monotonic() + CARD_READY_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if self.card_proc.poll() is not None:
+                raise RigError("card process exited early "
+                               f"(rc {self.card_proc.returncode}):\n{self.card_tail()}")
+            if CARD_READY_MARKER in self.card_log_text():
+                self.log(f"card pid {self.card_pid} READY (tailing renode.out, monitor connected)")
+                return
+            time.sleep(0.1)
+        raise RigError(f"card pid {self.card_pid} reported no {CARD_READY_MARKER} within "
+                       f"{CARD_READY_TIMEOUT_S:.0f}s:\n{self.card_tail()}")
+
+    def card_log_text(self) -> str:
+        try:
+            return (self.workdir / "card.log").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def card_tail(self, n: int = 12) -> str:
+        """card.out = the card's stdout+stderr (log lines and tracebacks)."""
+        try:
+            return tail((self.workdir / "card.out").read_text(encoding="utf-8", errors="replace"), n)
+        except OSError:
+            return "(no card.out)"
+
+    def card_alive(self) -> bool:
+        return self.card_pid is not None and pid_alive(self.card_pid)
+
+    def stop_card(self) -> None:
+        """TERM, wait up to 5 s, KILL - for the card process THIS rig started
+        (its own Popen), by PID."""
+        if self.card_proc is None:
+            return
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if self.card_proc.poll() is None:
+                try:
+                    self.card_proc.send_signal(sig)
+                    self.card_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    continue
+            break
+        self.cleanup_lines.append(f"STOPPED   card pid {self.card_pid} (gone={not self.card_alive()})")
+
+    # ------------------------------------------------------------ lifecycle
+    def prepare(self) -> None:
+        """Everything before Renode starts: preflight, ELF, ports, model + files."""
+        self.preflight()
+        self.elf_resolved = self.prepare_elf()
+        self.usbip_port = pick_free_port(self.usbip_port)
+        self.telnet_port = pick_free_port(self.telnet_port)
+        self.prepare_model()
+        self.log(f"ports: usbip {self.usbip_port}, monitor {self.telnet_port}")
+
+    def bring_up(self) -> None:
+        """prepare(), Renode, [card], bench flock + place, the ONE attach,
+        then the pcscd reader - what main() and the gated card test share."""
+        self.prepare()
+        self.start_renode()
+        self.wait_export()
+        if self.card:
+            self.start_card()
+        self.take_lock()
+        self.acquire_place()
+        self.attach()
+        self.wait_reader(timeout=READER_TIMEOUT_CARD_S if self.card else READER_TIMEOUT_S)
 
     # --------------------------------------------------------------- bench
     def take_lock(self) -> None:
@@ -959,24 +1285,31 @@ class Rig:
                 time.sleep(0.5)
 
     # -------------------------------------------------------------- checks
-    def wait_reader(self, timeout: float = 30) -> str:
+    def wait_reader(self, timeout: float = READER_TIMEOUT_S) -> str:
         deadline = time.monotonic() + timeout
-        seen = []
+        started = time.monotonic()
+        seen, names = [], []
         while time.monotonic() < deadline:
             if self.cap_exceeded:
                 raise CapExceeded(f"attached longer than {MAX_ATTACH_SECONDS}s while waiting for the reader")
-            mine = [r for r in list_readers() if r not in self.readers_before]
+            names = list_readers_within(READER_LIST_CALL_BOUND_S)
+            mine = [r for r in names if r not in self.readers_before]
             hit = [r for r in mine if all(k in r for k in READER_MARKERS)]
             if len(hit) == 1:
                 self.reader = hit[0]
-                self.log(f"pcscd hotplugged the reader: {self.reader}")
+                self.log(f"pcscd hotplugged the reader: {self.reader} "
+                         f"({time.monotonic() - started:.1f}s after the attach)")
                 return self.reader
             seen = mine
+            if self.card and int(time.monotonic() - started) % 10 < 1:
+                self.log(f"waiting for the reader: {time.monotonic() - started:.0f}s; pcscd readers: {names}")
             time.sleep(0.5)
-        self.checks.append(Check("reader identity (pcscd + USB descriptor)", False,
-                                 f"no new {'+'.join(READER_MARKERS)} reader in the system pcscd within "
-                                 f"{timeout:.0f}s; new readers seen: {seen or 'none'}; all: {list_readers()}"))
-        raise RigError("the system pcscd never hotplugged the virtual reader")
+        detail = (f"no new {'+'.join(READER_MARKERS)} reader in the system pcscd within "
+                  f"{timeout:.0f}s; new readers seen: {seen or 'none'}; all: {names}")
+        self.checks.append(Check("reader identity (pcscd + USB descriptor)", False, detail))
+        if self.card:
+            detail += "\n" + self.card_tail(8)
+        raise RigError("the system pcscd never hotplugged the virtual reader: " + oneline(detail))
 
     def local_dev(self) -> tuple[int, int]:
         """The virtual device's LOCAL (bus, devnum); it must exist by check time."""
@@ -1002,7 +1335,10 @@ class Rig:
             raise CapExceeded(f"attached longer than {MAX_ATTACH_SECONDS}s")
 
     def run_checks(self) -> None:
-        for check in (self.check_identity, self.check_cardless, self.check_features, self.check_escape_d0):
+        # Card mode swaps the "no card" proof for the card session; the
+        # three card-independent checks run in both modes.
+        second = self.check_card_atr_apdu if self.card else self.check_cardless
+        for check in (self.check_identity, second, self.check_features, self.check_escape_d0):
             self._cap_guard()
             self.checks.append(check())
 
@@ -1046,7 +1382,7 @@ class Rig:
                 lines.append("shared connect -> SCARD_E_NO_SMARTCARD (0x8010000C): clean 'no card'")
             elif rv == 0:
                 rv2, st = unwrap(s.SCardStatus(rest[0]))
-                atr = bytes(st[2]) if st and st[2] is not None else b""
+                atr = pcsc_status_fields(st)[2]
                 s.SCardDisconnect(rest[0], s.SCARD_LEAVE_CARD)
                 if rv2 == 0 and len(atr) == 0:
                     lines.append("shared connect OK with EMPTY ATR (SCardStatus): clean 'no card'")
@@ -1060,6 +1396,18 @@ class Rig:
         finally:
             self._release(s, ctx, h)
         return Check("card-less status", ok, "\n".join(lines))
+
+    def check_card_atr_apdu(self) -> Check:
+        """Card mode: the rig's own client against the virtual card, plus the
+        card side's view of the wire (card.log tail) as evidence."""
+        try:
+            rows, ok = pcsc_card_session(self.reader)
+        except RigError as e:
+            rows, ok = [str(e)], False
+        wire = self.card_log_text().strip().splitlines()
+        rows.append(f"card.log ({len(wire)} lines), tail:")
+        rows.extend("    " + line for line in wire[-24:])
+        return Check("card present: ATR + T=1 APDUs through the system pcscd", ok, "\n".join(rows))
 
     def check_features(self) -> Check:
         s, ctx, h = self._direct()
@@ -1122,6 +1470,7 @@ class Rig:
             except RigError:
                 readers = ["<pcscd unreachable>"]
             alive = self.renode_alive()
+            card = self.card_alive()
             rows = [
                 f"`lsusb -d {VID_PID}`: {'back to baseline' if usb_now == self.usb_before else 'UNEXPECTED ' + str(usb_now)}"
                 f" {self.usb_before or '(none)'}",
@@ -1133,8 +1482,10 @@ class Rig:
                 f"renode pid {self.renode_pid}: {'gone' if not alive else 'ALIVE'}",
                 f"pcscd readers vs baseline: {'no new readers' if not readers else 'LEFTOVER ' + str(readers)}",
             ]
+            if self.card_pid is not None:
+                rows.append(f"card pid {self.card_pid}: {'gone' if not card else 'ALIVE'}")
             ok = (usb_now == self.usb_before and not leftover and not ours and holder == ""
-                  and not alive and not readers)
+                  and not alive and not card and not readers)
             if ok or time.monotonic() >= deadline:
                 self.cleanup_lines = [l for l in self.cleanup_lines if not l.startswith(("PASS ", "FAIL "))]
                 self.cleanup_lines.extend(("PASS " if ok else "FAIL ") + l for l in rows)
@@ -1152,6 +1503,8 @@ class Rig:
                 self.detach("cleanup")
             else:
                 self.cleanup_lines.append("DETACHED  nothing was attached (the run ended before the attach)")
+            if self.card_proc is not None:
+                self.stop_card()
             if self.proc is not None or self.renode_pid is not None:
                 self.stop_renode()
             self.release_place()
@@ -1189,6 +1542,7 @@ class Rig:
         (self.workdir / "result.json").write_text(json.dumps({
             "exit": rc, "why": why, "verdict": verdict, "reader": self.reader, "elf": str(self.elf_resolved),
             "usbip_port": self.usbip_port, "telnet_port": self.telnet_port, "rhport": self.rhport,
+            "card": self.card, "card_pid": self.card_pid,
             "checks": [{"name": c.name, "ok": c.ok, "evidence": c.evidence} for c in self.checks],
             "cleanup": self.cleanup_lines, "cleanup_verified": self.verified,
         }, indent=1))
@@ -1230,6 +1584,17 @@ def recover(workdir: Path) -> int:
             lines.append(f"FAIL pid {pid} is not {exe} - left alone")
     else:
         lines.append(f"STOPPED   renode pid {pid} already gone")
+    card_pid, card_script = st.get("card_pid"), st.get("card_script")
+    if not card_pid:
+        pass
+    elif not pid_alive(card_pid):
+        lines.append(f"STOPPED   card pid {card_pid} already gone")
+    elif card_script and pid_runs_script(card_pid, card_script):
+        kill_pid(card_pid)
+        lines.append(f"STOPPED   card pid {card_pid}" if not pid_alive(card_pid)
+                     else f"FAIL card pid {card_pid} still alive")
+    else:
+        lines.append(f"FAIL pid {card_pid} is not our card process - left alone")
     if st.get("place_acquired"):
         r = run(["labgrid-client", "-p", PLACE, "release"], timeout=90)
         lines.append(f"RELEASED  place {PLACE} (rc={r.returncode})")
@@ -1273,9 +1638,36 @@ def parse_args(argv=None):
     ap.add_argument("--lock-wait", type=float, default=60.0, help="seconds to wait for the bench flock (default 60)")
     ap.add_argument("--render-only", action="store_true",
                     help="prepare + render into the work dir, then stop (no Renode, nothing on the bench)")
+    ap.add_argument("--card", action="store_true",
+                    help="card-present mode: a virtual ISO 7816-3 contact card (iso7816_card.py, a second "
+                         "process of this rig) sits in the slot; the card-less check becomes the card "
+                         "session (ATR + T=1 APDUs through the system pcscd). The wire is bridged over "
+                         "the Renode monitor at ~0.1 s per byte (README)")
     ap.add_argument("--recover", type=Path, metavar="WORKDIR",
                     help="undo a run whose cleanup never ran (recorded ids only), then verify")
     return ap.parse_args(argv)
+
+
+def new_workdir(work_root: Path) -> Path:
+    """<work-root>/<timestamp>, suffixed -2, -3, ... when that name is taken."""
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    workdir = work_root / stamp
+    n = 1
+    while workdir.exists():
+        n += 1
+        workdir = work_root / f"{stamp}-{n}"
+    return workdir
+
+
+def build_rig(args: argparse.Namespace, workdir: Path) -> Rig:
+    """The Rig behind parsed CLI args - main() and the gated card test."""
+    renode = args.renode.resolve()
+    return Rig(renode_dir=renode.parent if renode.is_file() else renode,
+               opendm40_dir=args.opendm40_dir.resolve(), workdir=workdir,
+               usbip_port=args.port, telnet_port=args.telnet_port,
+               elf=args.elf.resolve() if args.elf else None,
+               build=args.build, trace=args.trace, lock_wait=args.lock_wait, hold=args.hold,
+               card=args.card)
 
 
 def main(argv=None) -> int:
@@ -1286,19 +1678,7 @@ def main(argv=None) -> int:
         except (RigError, OSError, ValueError) as e:
             print(f"FAIL recover: {type(e).__name__}: {e}")
             return EXIT_FAIL
-    renode = args.renode.resolve()
-    renode_dir = renode.parent if renode.is_file() else renode
-    stamp = time.strftime("%Y%m%dT%H%M%S")
-    work_root = args.work_root.resolve()
-    workdir = work_root / stamp
-    n = 1
-    while workdir.exists():
-        n += 1
-        workdir = work_root / f"{stamp}-{n}"
-    rig = Rig(renode_dir=renode_dir, opendm40_dir=args.opendm40_dir.resolve(), workdir=workdir,
-              usbip_port=args.port, telnet_port=args.telnet_port,
-              elf=args.elf.resolve() if args.elf else None,
-              build=args.build, trace=args.trace, lock_wait=args.lock_wait, hold=args.hold)
+    rig = build_rig(args, new_workdir(args.work_root.resolve()))
     if not 0 <= rig.hold <= MAX_ATTACH_SECONDS - 60:
         print(f"--hold must be 0..{MAX_ATTACH_SECONDS - 60} (the {MAX_ATTACH_SECONDS}s attached cap is a bench rule)")
         return EXIT_PREREQ
@@ -1311,22 +1691,12 @@ def main(argv=None) -> int:
 
     signal.signal(signal.SIGTERM, on_term)
     try:
-        rig.preflight()
-        rig.elf_resolved = rig.prepare_elf()
-        rig.usbip_port = pick_free_port(rig.usbip_port)
-        rig.telnet_port = pick_free_port(rig.telnet_port)
-        rig.prepare_model()
-        rig.log(f"ports: usbip {rig.usbip_port}, monitor {rig.telnet_port}")
         if args.render_only:
+            rig.prepare()
             rig.log("render-only: wrote " + ", ".join(str(p) for p in rig.files.values()))
             why = "(render-only)"
         else:
-            rig.start_renode()
-            rig.wait_export()
-            rig.take_lock()
-            rig.acquire_place()
-            rig.attach()
-            rig.wait_reader()
+            rig.bring_up()
             if rig.hold:
                 rig.log(f"HOLD: keeping the virtual reader attached for {rig.hold:.0f}s (interactive probing; "
                         f"still under the {MAX_ATTACH_SECONDS}s cap, place + flock held)")
