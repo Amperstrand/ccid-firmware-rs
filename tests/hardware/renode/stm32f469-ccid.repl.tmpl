@@ -1,0 +1,20 @@
+// Rendered by tests/hardware/renode/run_f469_usbip.py - do not edit.
+// STM32F469I-DISCO platform for the ccid-firmware Renode rig.
+//
+// Base: Renode's platforms/cpus/stm32f4.repl (cortex-m4, flash 0x200000
+// @0x08000000, SRAM 0x40000 @0x20000000 - both match
+// firmware/ccid-firmware/memory.x; NVIC line 67 = OTG_FS). The stock file
+// maps nothing at 0x50000000 (it only carries USB tags), so the USB block
+// is the single addition: opendm40's USB.DWC2_OTG, the same shape
+// opendm40's emu/dm40.repl uses for its own DWC2 core.
+//
+// The model must be `include`d (dwc2-models.cs) BEFORE this file is
+// loaded, otherwise USB.DWC2_OTG is not a known type - see f469-usbip.resc.
+// Known model facts (opendm40 97a5c6c5, DWC2_OTG.cs): CID (+0x3C) is
+// hard-wired 0x2300, so the firmware's F469 arm (real CID 0x1200) needs
+// the after-read hook the .resc installs.
+
+using "{{STM32F4_REPL}}"
+
+usb1: USB.DWC2_OTG @ sysbus 0x50000000
+    IRQ -> nvic@67
