@@ -71,6 +71,25 @@ T1_PARAMS = bytes([0x11, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00])
 PROTO_T1 = 0x01  # rides in bSpecific for RDR_to_PC_Parameters (CCID §6.1.5)
 
 
+ADVERSARY_PROFILES = ("wtx-storm", "seq-violation", "chain-abort")
+
+
+def normalize_adversary(profile: str | None) -> str | None:
+    """Validate `--t1-adversary`. `wtx-storm[:m]` takes a multiplier; the
+    other profiles take none. (The help always advertised `wtx-storm[:m]`;
+    an argparse `choices=` list used to reject it.)"""
+    if profile is None:
+        return None
+    name, _, arg = profile.partition(":")
+    if name not in ADVERSARY_PROFILES:
+        raise ValueError(f"unknown T=1 adversary profile {name!r} "
+                         f"(choose from {', '.join(ADVERSARY_PROFILES)})")
+    if arg and not (name == "wtx-storm" and arg.isdigit() and int(arg) >= 1):
+        raise ValueError(f"adversary profile {name!r} takes no argument "
+                         "(only wtx-storm[:m])")
+    return profile
+
+
 def parse_script(lines, source: str = "<script>") -> dict:
     """CAPDU_HEX=RAPDU_HEX lines; loud on anything ambiguous (hce_relay shape)."""
     table: dict = {}
@@ -410,9 +429,9 @@ def main(argv=None) -> int:
                          "timestamps (the #540 wire-oracle harness)")
     ap.add_argument("--t1-adversary", default=None,
                     metavar="PROFILE",
-                    choices=["wtx-storm", "seq-violation", "chain-abort"],
                     help="T=1 misbehavior instrument (host-stack "
-                         "characterization; wtx-storm[:m], seq-violation)")
+                         "characterization; wtx-storm[:m], seq-violation, "
+                         "chain-abort)")
     ap.add_argument("--t1", default=None, choices=["twin", "rust"],
                     help="T=1 endpoint behind the pcscd path: the Python "
                          "twin, or the firmware's own t1.rs via the "
@@ -426,6 +445,10 @@ def main(argv=None) -> int:
                     help="path to a built t1_endpoint_stdio binary "
                          "(else $T1_ENDPOINT_STDIO, else cargo build)")
     args = ap.parse_args(argv)
+    try:
+        args.t1_adversary = normalize_adversary(args.t1_adversary)
+    except ValueError as e:
+        ap.error(str(e))
 
     # The tier that provides the real endpoint runs the firmware's code
     # everywhere the simulator is launched — no test has to opt in and
