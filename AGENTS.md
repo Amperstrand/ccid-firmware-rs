@@ -1732,6 +1732,30 @@ ota_0 slot @0x40000 (build.sh), NOT the legacy factory @0x30000.
 | nucula standard | USB-CDC | clean-wire (#131): boot banner only, then framed CCID only — diagnostics via Escape 0xD0/0xD1, coredumps, or actdiag/ble/netlog builds |
 | nucula (`ble` build) | USB-CDC | `c3-ccid-ble` board exists (`sisyphus/c3-ble-board`); advertising WORKS — the C3 0x0c wall is closed per D-3 (docs/DECISION_REGISTER.md); remaining: connect/NUS-delivery verification (issue #66) |
 
+## Hardware-less lanes: the virtual stack (2026-12-03)
+
+Real host software on one side, the firmware's real code on the other,
+no bench. Stock-take, research and roadmap: issue #632.
+
+- **The serial lane** (`tests/hardware/host/`): `gempc_sim.py` is the reader
+  on a pty; `lane_pcscd.py` runs a private pcscd with the real
+  `libccidtwin`. Its T=1 card side is the firmware's own `t1.rs` through
+  the `t1_endpoint_stdio` example wherever `T1_ENDPOINT_STDIO` names that
+  binary (CI's `virtual-stack*` jobs build it), and the Python twin
+  (`gempc_t1_sim.py`) otherwise. The sim says which one answered
+  (`gempc-sim: t1 backend=…`, and the capture's session event).
+  The twin is a PORT: it agreed with the firmware while both were wrong
+  (#628, #631). Never conclude firmware behaviour from the twin alone.
+- **The JavaCard card side** (`tests/hardware/host/vjavacard/`): jCardSim
+  running a real applet behind vpcd (weekly `virtual-card.yml`). No GP
+  card manager — every `gp` operation stops at the ISD SELECT.
+- **Real firmware images under emulation** (proven to boot, not yet to
+  talk): the STM32F469 ELF under Renode 1.17.1 with the USB OTG device
+  model; the ESP32 m5stick image under Espressif's QEMU. Probe files live
+  in the `emu-probe` worktree's `.omo/`. Nothing in CI yet.
+- Method that paid: every lane test runs on BOTH T=1 backends; a rig
+  lands only with a test proven able to fail.
+
 ## Device CI: the hil-bench nightly + generated STATUS.md (2026-10-14, #183)
 
 **Hardware status is GENERATED, never hand-written.** The `hil-bench`
