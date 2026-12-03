@@ -1,0 +1,159 @@
+# Real STM32F469 firmware against the PRODUCTION host driver, under Renode
+# (rig: tests/hardware/renode/, AGENTS.md "Hardware-less lanes", #632).
+#
+# SECURITY — read before editing `on:` (same rule as hil-bench.yml):
+#   workflow_dispatch ONLY. NEVER pull_request / pull_request_target. The
+#   `bench` runner is a persistent host shared by several people and
+#   projects, and its service user has passwordless sudo: PR code executed
+#   there would be root on the bench host — and this is a public repo, so
+#   anyone can open a PR. Dispatch needs repo write access.
+#
+# What runs: build the F469/Cherry ELF, then attach it to the SYSTEM pcscd
+# through Renode's USB/IP for a few seconds (tests/hardware/renode/
+# run_f469_usbip.py; safety rules in its README). The rig never touches
+# pcscd itself — the virtual reader arrives and leaves by hotplug.
+#
+# Runner identity (bench-verified 2026-12-03): the runner service runs as
+# `ubuntu` with passwordless sudo. Renode (/root/src/tools/renode), the
+# opendm40 cache and the cargo target dir are root-owned, and usbip attach
+# + the labgrid place need root, so the build and the rig run under sudo.
+# Everything root creates stays OUTSIDE this checkout (work dir under
+# $RUNNER_TEMP through RENODE_RIG_WORK_ROOT, no bytecode, no pytest cache):
+# actions/checkout cleans the work dir as ubuntu and fails on a root-owned
+# file — which would take every later bench job down with it. The last step
+# proves none is left behind.
+
+name: renode-usb
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  RENODE_VERSION: '1.17.1'
+  RENODE_ASSET: renode-1.17.1.linux-portable.tar.gz
+  # The release ships no SHA256SUMS file; GitHub publishes a per-asset
+  # digest through the API. This is that digest for RENODE_ASSET (read
+  # 2026-12-03), used when the API lookup itself is unavailable.
+  RENODE_SHA256: ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c
+  RENODE_DIR: /root/src/tools/renode
+  RENODE_RIG_WORK_ROOT: ${{ runner.temp }}/renode-runs
+
+jobs:
+  renode-usbip:
+    name: real F469 ELF over Renode USB/IP (system pcscd)
+    runs-on: [self-hosted, bench]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: 'false' }
+
+      - name: Bench prerequisites (this workflow installs none of them)
+        run: |
+          test -d /sys/module/vhci_hcd || { echo "::error::vhci_hcd is not loaded"; exit 1; }
+          command -v usbip >/dev/null || { echo "::error::usbip client missing"; exit 1; }
+          command -v labgrid-client >/dev/null || { echo "::error::labgrid-client missing"; exit 1; }
+          test -S /run/pcscd/pcscd.comm || { echo "::error::the system pcscd is not serving"; exit 1; }
+          python3 -c 'import smartcard, pytest' || { echo "::error::python3 needs pyscard + pytest"; exit 1; }
+          sudo -n true || { echo "::error::passwordless sudo is required on this runner"; exit 1; }
+
+      - name: Install Renode ${{ env.RENODE_VERSION }} if missing
+        run: |
+          set -euo pipefail
+          if sudo -n test -x "$RENODE_DIR/renode"; then
+            echo "present: $RENODE_DIR"
+            sudo -n "$RENODE_DIR/renode" --version
+            exit 0
+          fi
+          url="https://github.com/renode/renode/releases/download/v${RENODE_VERSION}/${RENODE_ASSET}"
+          archive="$RUNNER_TEMP/$RENODE_ASSET"
+          curl -fsSL --retry 5 -o "$archive" "$url"
+          actual="$(sha256sum "$archive" | cut -d' ' -f1)"
+          published="$(curl -fsSL --retry 3 \
+            "https://api.github.com/repos/renode/renode/releases/tags/v${RENODE_VERSION}" \
+            | python3 -c 'import json,sys
+          a = [x for x in json.load(sys.stdin)["assets"] if x["name"] == sys.argv[1]]
+          print((a[0].get("digest") or "").removeprefix("sha256:") if a else "")' \
+            "$RENODE_ASSET" || true)"
+          if [ -z "$published" ]; then
+            echo "release API digest unavailable - checking against the digest recorded above"
+            published="$RENODE_SHA256"
+          fi
+          echo "$RENODE_ASSET sha256: $actual (expected $published)"
+          if [ "$actual" != "$published" ]; then
+            echo "::error::$RENODE_ASSET sha256 mismatch"; exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/renode-x"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/renode-x"
+          src="$(dirname "$(find "$RUNNER_TEMP/renode-x" -maxdepth 2 -type f -name renode | head -1)")"
+          [ -n "$src" ] || { echo "::error::no renode executable inside the archive"; exit 1; }
+          if sudo -n test -e "$RENODE_DIR"; then
+            echo "::error::$RENODE_DIR exists but has no renode executable - fix by hand"; exit 1
+          fi
+          sudo -n mkdir -p "$(dirname "$RENODE_DIR")"
+          sudo -n mv "$src" "$RENODE_DIR"
+          rm -rf "$RUNNER_TEMP/renode-x" "$archive"
+          sudo -n "$RENODE_DIR/renode" --version
+
+      - name: Build the F469 Cherry ELF
+        # The package is ccid-firmware-rs, the binary ccid-firmware. Built as
+        # root on purpose: the rig then runs as root (Renode, usbip attach and
+        # the labgrid place all need it) and resolves the target dir with
+        # `cargo metadata`. --locked: cargo must never rewrite the lockfile
+        # in an ubuntu-owned checkout.
+        run: sudo -n /root/.cargo/bin/cargo build --locked --release --target thumbv7em-none-eabihf -p ccid-firmware-rs
+
+      - name: Run the rig (a virtual Cherry on the system pcscd for under a minute)
+        # PATH: sudo's secure_path hides root's rustup cargo — the runner
+        # resolves the ELF's target dir with `cargo metadata`, and with the
+        # distro cargo in sight it answers "cannot resolve the target dir"
+        # (bench rehearsal 2026-12-03). Everything root writes lives under
+        # RENODE_RIG_WORK_ROOT; no bytecode, no pytest cache.
+        run: >
+          sudo -n env RENODE_F469_USBIP=1 PYTHONDONTWRITEBYTECODE=1
+          PATH="/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          RENODE_RIG_WORK_ROOT="$RENODE_RIG_WORK_ROOT"
+          python3 -m pytest tests/hardware/renode/test_f469_renode_usbip.py
+          -q -rs -s -p no:cacheprovider
+          --junitxml="$RUNNER_TEMP/renode-junit.xml"
+          | tee "$RUNNER_TEMP/renode-pytest.log"
+
+      - name: Step summary (last run's transcript)
+        if: always()
+        run: |
+          latest="$(ls -1d "$RENODE_RIG_WORK_ROOT"/*/ 2>/dev/null | sort | tail -1 || true)"
+          {
+            echo '## Renode USB/IP rig'
+            echo '```'
+            [ -n "$latest" ] && tail -n 45 "$latest/runner.log" 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renode-usbip-rig
+          path: |
+            ${{ runner.temp }}/renode-runs/**
+            ${{ runner.temp }}/renode-pytest.log
+            ${{ runner.temp }}/renode-junit.xml
+          if-no-files-found: ignore
+
+      - name: No root-owned leftovers (the next checkout on this runner runs as ubuntu)
+        if: always()
+        run: |
+          set -u
+          left="$(find . -path ./.git -prune -o -user root -print 2>/dev/null)"
+          if [ -n "$left" ]; then
+            echo "::error::root-owned files left in the checkout (actions/checkout cleans as ubuntu and would fail):"
+            echo "$left" | head -20
+            exit 1
+          fi
+          echo "ok: no root-owned files in the checkout"
+          if [ -n "$RENODE_RIG_WORK_ROOT" ] && [ -d "$RENODE_RIG_WORK_ROOT" ]; then
+            sudo -n rm -rf -- "$RENODE_RIG_WORK_ROOT"
+          fi
+          sudo -n rm -f "$RUNNER_TEMP/renode-pytest.log" "$RUNNER_TEMP/renode-junit.xml"

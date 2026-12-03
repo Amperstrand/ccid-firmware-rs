@@ -1749,10 +1749,14 @@ no bench. Stock-take, research and roadmap: issue #632.
 - **The JavaCard card side** (`tests/hardware/host/vjavacard/`): jCardSim
   running a real applet behind vpcd (weekly `virtual-card.yml`). No GP
   card manager — every `gp` operation stops at the ISD SELECT.
-- **Real firmware images under emulation** (proven to boot, not yet to
-  talk): the STM32F469 ELF under Renode 1.17.1 with the USB OTG device
-  model; the ESP32 m5stick image under Espressif's QEMU. Probe files live
-  in the `emu-probe` worktree's `.omo/`. Nothing in CI yet.
+- **Real firmware images under emulation**: the STM32F469 ELF now
+  ENUMERATES with the production libccid — under Renode 1.17.1 with
+  opendm40's `USB.DWC2_OTG` model (MIT, pinned) it serves the running
+  system pcscd over Renode's USB/IP by hotplug (card-less status,
+  GET_FEATURE_REQUEST, Escape 0xD0 proven; NOT the card side / slot-change
+  interrupt). One command: `python3 tests/hardware/renode/run_f469_usbip.py`
+  (README there; CI leg `renode-usb.yml`, workflow_dispatch only). The
+  ESP32 m5stick image under Espressif's QEMU still boots, not yet talking.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
 

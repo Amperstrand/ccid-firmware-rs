@@ -952,6 +952,11 @@ jobs:
           # 0x30000-is-the-factory-app class. Pure stdlib+pytest —
           # belongs in this minimal env, NOT a hardware leg.
           python3 -m pytest tests/tools/ -q
+          # Renode/USB/IP rig (tests/hardware/renode): the pure parts - port
+          # picking, repl/resc rendering, the opendm40 model merge, the
+          # parsers, the feature-table derivation and the safety-rule locks.
+          # Stdlib only; its one gated test skips here (no RENODE_F469_USBIP).
+          python3 -m pytest tests/hardware/renode -q
       - name: Collect tests/hardware (exit-code discipline)
         run: |
           set +e
