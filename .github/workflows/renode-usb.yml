@@ -40,13 +40,17 @@ env:
   # 2026-12-03), used when the API lookup itself is unavailable.
   RENODE_SHA256: ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c
   RENODE_DIR: /root/src/tools/renode
-  RENODE_RIG_WORK_ROOT: ${{ runner.temp }}/renode-runs
 
 jobs:
   renode-usbip:
     name: real F469 ELF over Renode USB/IP (system pcscd)
     runs-on: [self-hosted, bench]
     timeout-minutes: 20
+    # Job-level on purpose: the `runner` context does not exist in a
+    # workflow-level `env:` (GitHub: "Unrecognized named-value: 'runner'"
+    # — the dispatch failed to parse until this moved here).
+    env:
+      RENODE_RIG_WORK_ROOT: ${{ runner.temp }}/renode-runs
     steps:
       - uses: actions/checkout@v4
         with: { submodules: 'false' }
