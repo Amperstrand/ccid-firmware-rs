@@ -762,8 +762,28 @@ fn main() {
         );
     }
 
+    // Boot outcome drives the LED (the LCD main replaces it) — in its
+    // OWN task. The RMT driver's drop waits without bound (`TxQueue::drop`
+    // -> `rmt_tx_wait_all_done(portMAX_DELAY)`), so "neither failure
+    // class takes the CCID service down" (#218) has to include the status
+    // LED: this construction used to sit AHEAD of serve_uart, and a
+    // stalled LED bring-up left the reader deaf before it ever served
+    // (found under QEMU, whose RMT is a stub: blocked forever; with the
+    // call moved aside the same image answered CCID on UART0).
     #[cfg(not(all(feature = "board-m5stick", feature = "lcd")))]
-    let mut led = esp32_ccid::led::LedStatus::new();
+    let show_boot_outcome = |state: esp32_ccid::led::LedState, blink: bool| {
+        let _ = std::thread::Builder::new()
+            .name("status-led".into())
+            .stack_size(8192)
+            .spawn(move || {
+                let mut led = esp32_ccid::led::LedStatus::new();
+                if blink {
+                    led.blink_state(state, 3, 150, 100);
+                } else {
+                    led.set_state(state);
+                }
+            });
+    };
 
     // Frontend fault isolation (#218 — supersedes the bolty-rs B5 halt
     // loop this replaced): neither failure class takes the CCID service
@@ -775,16 +795,15 @@ fn main() {
     // needs a reboot (same as the old halt loop, minus the dead
     // reader). LED Error is held until reboot; recovery is
     // host-visible via GetSlotStatus flipping present.
-    // Boot outcome drives the LED (the LCD main replaces it); the
-    // frontend + its health already classify themselves through the
+    // The frontend + its health already classify themselves through the
     // diagnostics surface (RetryFrontend/UnavailableNfcDriver).
     let frontend = mfrc522_frontend;
     if mfrc522_boot_ok {
         #[cfg(not(all(feature = "board-m5stick", feature = "lcd")))]
-        led.blink_state(esp32_ccid::led::LedState::Ready, 3, 150, 100);
+        show_boot_outcome(esp32_ccid::led::LedState::Ready, true);
     } else {
         #[cfg(not(all(feature = "board-m5stick", feature = "lcd")))]
-        led.set_state(esp32_ccid::led::LedState::Error);
+        show_boot_outcome(esp32_ccid::led::LedState::Error, false);
     }
 
     // Transport split: `spp` builds serve the same CcidHandler over the
