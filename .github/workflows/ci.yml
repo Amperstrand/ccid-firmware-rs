@@ -1211,6 +1211,8 @@ jobs:
       # and test_t1_rust_endpoint.py): built once here, and REQUIRED —
       # with T1_RUST_REQUIRED set a missing binary fails, never skips.
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
       - name: Build the real T=1 endpoint (t1_endpoint_stdio)
         run: |
           cargo build -p ccid-service --example t1_endpoint_stdio --target x86_64-unknown-linux-gnu
@@ -1255,6 +1257,8 @@ jobs:
       # The real T=1 endpoint: the lane tests run once against the Python
       # twin and once against the firmware's own t1.rs (this binary).
       - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
       - name: Build the real T=1 endpoint (t1_endpoint_stdio)
         run: |
           cargo build -p ccid-service --example t1_endpoint_stdio --target x86_64-unknown-linux-gnu
