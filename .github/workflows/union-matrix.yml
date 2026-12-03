@@ -75,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
       # Push legs are path-gated (ci.yml `changes` doctrine): a docs-only
       # merge must not pay for 13 IDF compiles. Labeled PRs (ci-run) and
       # dispatch runs are explicit opt-ins — full matrix, no filtering.
@@ -152,7 +152,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: Install host build deps
         run: |
@@ -262,7 +262,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -295,7 +295,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
 
       - name: Install host build deps
         run: |
@@ -403,7 +403,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true
+          submodules: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:

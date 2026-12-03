@@ -52,7 +52,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: false
+      # Same retried fetch as ci.yml's specquotes job: the only reader of
+      # reference/ is specquotes.toml, and both submodules live on
+      # third-party git servers (salsa.debian.org, gitea.osmocom.org).
+      - name: Fetch reference submodules (third-party hosts; retried)
+        run: |
+          for attempt in $(seq 1 18); do
+            git submodule update --init --recursive && break
+            [ "$attempt" = 18 ] && exit 1
+            sleep 10
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
