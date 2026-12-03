@@ -30,6 +30,27 @@ flagged inline (PR 85 items 4/11/13/15, PR 86 items 3/14/15/17, PR 98).
 
 ---
 
+## Sweep 5 (2026-12-02) — PRs ~532–625: the unreviewed window
+
+The Codex connector went dark around #531; 76 PRs merged with no bot
+review and no second human review. There were no bot findings to sweep,
+so this sweep reviews the window itself: the 16 PRs that touched
+firmware/crate source were read against a fixed bug-class checklist
+(wire formats, silent clamps, state not reset on error paths, mocks that
+model the happy path, `set -euo pipefail` hazards, T=1 role doctrine),
+and every finding was reproduced against the code before it was fixed
+or filed.
+
+- **Fixed:** #627 (five defects, 2×P1) and #628 (T=1 chained-block
+  numbering — every APDU over the host's IFSC livelocked on the real
+  host; proven against pcscd + libccidtwin).
+- **Open:** #630, each item marked *verified* or *reviewer-reported*.
+- **Not covered by this sweep:** PRs 271–531, which do carry bot
+  reviews — the last bot-finding sweep remains Sweep 4 (108–249). That
+  window is still unswept.
+
+---
+
 ## Sweep 4 (2026-10-17) — PRs 108–249: the never-swept window
 
 The prior sweeps covered PRs 77–107. The 2026-10-17 quality survey
