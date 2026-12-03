@@ -1,5 +1,122 @@
 ## [Unreleased]
 
+### Added — #633: the pcscd lane runs the firmware's real T=1 endpoint
+
+- The simulator's T=1 card side can now be the firmware's own `t1.rs`
+  (`gempc_sim.py --t1 rust`, the `t1_endpoint_stdio` example) instead of
+  the Python twin — a port that agreed with the firmware while both were
+  wrong (#628, #631). Every lane test runs on both backends through a
+  real pcscd; CI builds the example and fails rather than skips. First
+  deliverable of the hardware-less testing roadmap (#632).
+
+### Fixed — #631: the WTX grant must be followed by an I-block; ABORT drops the staged answer
+
+- A slow exchange with an EMPTY card answer answered the host's WTX
+  grant with `R(NAK, EDC)` (`00 91 00 91`, N(S) un-toggled) where
+  ISO 7816-3 Rule 3 requires an I-block — an error block where the host
+  engine waits for data.
+- `S(ABORT request)` during a pending WTX cleared only the receive
+  chain, so a WTX grant still in flight delivered the ABORTED card
+  answer. ABORT now drops the staged answer too.
+- Both found by running the review's proposed scenarios against the real
+  endpoint (#630); both tests fail on the old logic with those bytes.
+
+### Fixed — #628: T=1 chained I-blocks used the wrong numbering (every APDU over the host's IFSC livelocked)
+
+- The GemPC-emulation endpoint acknowledged a chained I-block with its
+  OWN number (`R(N(R)) = N(S)`) and toggled the expected N(S) only after
+  the final piece; its own chains carried one N(S) throughout. ISO
+  7816-3 §11.6.2.2 and the tracked host engine
+  (`reference/CCID/src/openct/proto-t1.c`) alternate N(S) after every
+  I-block and advance the chain only on a DIFFERENT N(R) — so on the
+  real host any request longer than its IFSC (any APDU data > 254 B
+  with the `TA3=0xFE` ATR) was re-sent forever, and any response over
+  254 B failed the same way in the other direction. The bench's "CAP
+  install stalls / gp retries into comm error" was this, not I2C
+  latency.
+- Both directions now alternate. A re-sent chain piece (our ACK was
+  lost) still gets the same R back; the #101 cached-answer replay for a
+  re-sent FINAL piece is unchanged. Three unit tests, one handler test,
+  the Python twin and `docs/T1_BEST_PRACTICES.md` had stated the wrong
+  rule; all corrected.
+- Proof without hardware: a 260-byte case-3 APDU through a real pcscd +
+  libccidtwin to the simulator (new
+  `test_lane_pcscd_chained_apdu_round_trips`) timed out before and
+  passes now; the golden corpus line went from
+  `00800080;00800080;apdu=00..0F 20..27` (bytes 10..1F dropped) to
+  `00900090;00800080;apdu=00..1F 20..27`.
+- The simulator hid it too: `gempc_sim` never applied `SetParameters`
+  to its T=1 endpoint, so the virtual reader kept a 32-byte receive
+  limit and no lane test could carry an APDU over 32 bytes. It now
+  mirrors the firmware (`applied_t1_timing` -> `set_host_timing`).
+
+### Fixed — #627: five defects from a review of the unreviewed wire-path merges
+
+- `pn7160-nci` responder (#542): a 4-byte C-APDU (`00 A4 04 00`)
+  panicked on `&capdu[5..end]` with `end == len == 4` — reachable by any
+  reader in RF range.
+- `ccid-core` handler (sibling gap in #584/#585): `IccPowerOff` set the
+  slot to present+inactive unconditionally, so an EMPTY slot advertised
+  a card after every power-off (pcscd sends one on each restart) until a
+  card was inserted and removed. An absent slot now stays absent.
+- `pn7160-nci` listen ladder (#563): the between-steps drain was
+  unbounded (`while let Some(_) = t.drain() {}`) on a wedged chip; it
+  now uses the reader ladder's capped `drain_link` (16).
+- `build.sh`: a `CMakeCache.txt` lookup aborted the script with an empty
+  message under `set -euo pipefail`; the stale-`.embuild` check went
+  falsely negative on long streams (`grep -q` + SIGPIPE under
+  `pipefail`); `m5stick-idle --flash` could never pass the boot check
+  (no `FLASH_CONSOLE_NONE=1` although its console is `NONE`).
+- `host-tools/specter_card_model.py` (#589): `PIN_STATUS` returned
+  `(pin_status, 3, 3)` where the wallet unpacks
+  `(attempts_left, attempts_max, pin_status)` — a fresh card decoded as
+  0 attempts left.
+
+### Fixed — #624 + #625: both red nightlies (hil-bench, Fuzz Nightly)
+
+- hil-bench was red every night since 10-28 on absent hardware (#183
+  doctrine: absent = amber skip). The absence classifier itself crashed
+  on the absent nucula (`SystemExit`; also an unopenable port), had no
+  branch for the CardMan (absent read as present), and `build.sh
+  --flash`'s dry-run exited 2 with an EMPTY message (`set -euo
+  pipefail` + a failed command substitution) — hiding the real cause, the
+  #442 no-bootloader refusal the EntryPointTests predated. Runner after:
+  110 passed / 17 skipped / 0 failed / 0 blank reasons.
+- Fuzz Nightly: 4 red nights in 2 episodes were the runner host's
+  `/tmp` at `755 root:root` (rustup's installer died at `mktemp -d`).
+  Host guards: an auditd watch on `/tmp` and `tmp-mode-guard.timer`
+  restoring `1777` every 5 minutes; the fuzz job also self-heals with a
+  `::warning::`. Same PR: `espup install` retried; `union-matrix`'s bare
+  `Install ldproxy` gets the #574 retry.
+- Triaged and NOT fixed, on evidence: `Could not install esp-idf` /
+  `HTTP Error 618: jwt:expired` (4 runs on 12-01) was GitHub's
+  release-download incident (githubstatus 18:47-20:27Z). In IDF v5.5.5
+  `Tool.download()` takes one URL and `IDF_GITHUB_ASSETS` covers only
+  the IDF archive — rerun is the remedy.
+
+### Changed — #626: the reference submodules are fetched only where they are read
+
+- 18 of 20 checkout sites fetched `reference/CCID` (salsa.debian.org)
+  and `reference/osmo-ccid-firmware` (gitea.osmocom.org) although only
+  `specquotes.toml` reads them; when either third-party host refuses a
+  connection (11-27, 12-02) every workflow went red at checkout. They
+  are now `submodules: false`; the two specquotes jobs fetch with a
+  retry. `AGENTS.md` Gotcha #1 said the opposite and is corrected.
+- A test locks the two ATR builders (the m5stick driver and
+  `pn7160-nci::transport::ats_to_atr`) to a byte-identical ATR for the
+  same card history.
+
+### Added — #622: #444 reproduced with no hardware (8 tests)
+
+- "m5stick reader goes deaf after ~7 sustained payment cycles": three
+  firmware-side scenarios reproduced against pcscd with the GemPC
+  simulator — demote+notify (the host never re-powers), clean
+  reinsertion (re-powered and negotiated, service not restored), and
+  event-driven redetection (pcscd offers the card back once, then
+  EMPTY for good). #513 is necessary but not sufficient; the remaining
+  cause is pcscd bookkeeping, reproducible with
+  `pytest tests/hardware/host/test_444_session_loss.py`.
+
 ### Fixed — #519: fwt_arm_probe repair (raw timer readback, Part10 TLV endianness, serial path)
 
 - Escape 0xD3 payload now appends a 4-byte RAW timer-register readback
