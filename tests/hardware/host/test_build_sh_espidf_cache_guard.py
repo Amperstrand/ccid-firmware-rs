@@ -28,6 +28,18 @@ def _cache(root: Path, hash_: str, idf_source: Path) -> Path:
     return out
 
 
+@pytest.fixture(scope="module")
+def fake_home(tmp_path_factory):
+    """A throwaway HOME holding only a no-op `export-esp.sh`. build.sh
+    sources `~/export-esp.sh` before it reaches the guard; the real one
+    exists only where espup ran (the bench). GitHub runners must run this
+    test too, so the script gets a HOME whose toolchain env is a no-op —
+    nothing after that point runs: the seam exits right after the guard."""
+    home = tmp_path_factory.mktemp("home")
+    (home / "export-esp.sh").write_text("# no-op toolchain env (test double)\n")
+    return home
+
+
 @pytest.fixture
 def tree(tmp_path):
     """A scratch target dir with our OWN cache, a FOREIGN one, and an
@@ -43,15 +55,16 @@ def tree(tmp_path):
     return tmp_path, own, foreign, keeper, release
 
 
-def _purge(script: Path, target_dir: Path) -> subprocess.CompletedProcess:
-    env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir), BUILD_SH_PURGE_ONLY="1")
+def _purge(script: Path, target_dir: Path, home: Path) -> subprocess.CompletedProcess:
+    env = dict(os.environ, HOME=str(home), CARGO_TARGET_DIR=str(target_dir),
+               BUILD_SH_PURGE_ONLY="1")
     return subprocess.run(["bash", str(script), "m5stick"], cwd=script.parent,
                           env=env, capture_output=True, text=True, timeout=120)
 
 
-def test_guard_removes_only_the_foreign_espidf_dir(tree):
+def test_guard_removes_only_the_foreign_espidf_dir(tree, fake_home):
     target_dir, own, foreign, keeper, release = tree
-    r = _purge(BUILD_SH, target_dir)
+    r = _purge(BUILD_SH, target_dir, fake_home)
     assert r.returncode == 0, r.stdout[-500:] + r.stderr[-500:]
     assert own.is_dir(), "our own cache was removed (or flagged):\n" + r.stdout[-500:]
     assert foreign.parent.is_dir() is False, "the foreign esp-idf-sys dir survived"
@@ -61,7 +74,7 @@ def test_guard_removes_only_the_foreign_espidf_dir(tree):
     assert "esp-idf-sys-bbb" in r.stdout, "the foreign cache was not reported"
 
 
-def test_old_guard_would_have_failed_this(tree, tmp_path_factory):
+def test_old_guard_would_have_failed_this(tree, fake_home, tmp_path_factory):
     """The mutation check, kept as a test: the pre-fix guard must get it
     wrong on the same tree (own cache flagged; whole profile dir removed).
     The pre-fix script is named by OLD_BUILD_SH (bench: `git show
@@ -83,7 +96,7 @@ def test_old_guard_would_have_failed_this(tree, tmp_path_factory):
     old.write_text(text.replace(anchor, seam + anchor, 1))
     try:
         target_dir, own, foreign, keeper, release = tree
-        r = _purge(old, target_dir)
+        r = _purge(old, target_dir, fake_home)
     finally:
         old.unlink()
     assert r.returncode == 0 and "Compiling" not in r.stdout, r.stdout[-400:] + r.stderr[-400:]
