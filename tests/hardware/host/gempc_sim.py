@@ -36,6 +36,7 @@ from conformance_battery import (  # noqa: E402
     MSG_ICC_POWER_ON, MSG_XFR_BLOCK, frame, lrc,
 )
 from gempc_t1_sim import T1Adversary, T1Endpoint, looks_like_block  # noqa: E402
+from t1_rust import RustEndpoint  # noqa: E402
 
 # CCID message types per CCID_SPEC §6.1 (docs/CCID_SPEC_AUDIT.md — matches
 # crates/ccid-protocol/src/types.rs; NOT the battery's legacy mislabels).
@@ -92,10 +93,19 @@ class GemPcSim:
 
     def __init__(self, atr: bytes, table: dict, fixed: bytes | None,
                  adversary: str | None = None,
-                 self_marked: bool = False):
+                 self_marked: bool = False,
+                 t1_backend: str = "twin",
+                 card_took_ms: int = 0,
+                 t1_endpoint: str | None = None):
         self.atr = atr
         self.table = table
         self.fixed = fixed
+        # T=1 endpoint behind the pcscd path: "twin" = the Python port
+        # (gempc_t1_sim), "rust" = the firmware's own `t1.rs` over the
+        # t1_endpoint_stdio example. The port agreed with the firmware
+        # while both were wrong (#628, #631); "rust" removes that class.
+        self.t1_backend = t1_backend
+        self.card_took_ms = card_took_ms  # rust only: simulated card time
         # ICC lifecycle fidelity (found via the battery's card-relative
         # cases): a present card reads PRESENT+INACTIVE (bmICCStatus 1)
         # until IccPowerOn — never ACTIVE-at-boot; the battery's
@@ -114,9 +124,16 @@ class GemPcSim:
         # (libccidtwin is TPDU-level): the card side carries the endpoint
         # twin (gempc_t1 — port of the firmware's t1.rs). Direct-serial
         # consumers keep getting raw-APDU dispatch.
-        self.t1 = T1Endpoint()
+        self.t1 = (RustEndpoint(t1_endpoint) if t1_backend == "rust"
+                   else T1Endpoint())
         self.adversary = T1Adversary(adversary, self.t1) if adversary else None
         self.self_marked = self_marked
+
+    def _card_response(self, answer: bytes) -> bytes:
+        """The endpoint's wire answer to one card response."""
+        if self.t1_backend == "rust":
+            return self.t1.card_response(answer, self.card_took_ms)
+        return self.t1.card_response(answer)
 
     def _status(self, cmd: int = 0) -> int:
         if not self.card_active or self.flap_absent:
@@ -140,7 +157,7 @@ class GemPcSim:
                 return out            # protocol reply; the card was not touched
             answer = (self.adversary.answer(out, self._plain_answer(out))
                       if self.adversary is not None
-                      else self.t1.card_response(self._plain_answer(out)))
+                      else self._card_response(self._plain_answer(out)))
         else:
             answer = self._plain_answer(payload)
         self.exchanges += 1
@@ -204,7 +221,10 @@ class GemPcSim:
                              bstatus=self._status(CMD_FAILED))
             self.card_powered = True
             self.session_dead = False   # a real power-on restores the session
-            self.t1 = T1Endpoint()      # fresh T=1 state for the new session
+            if self.t1_backend == "rust":
+                self.t1.reset()        # fresh T=1 state for the new session
+            else:
+                self.t1 = T1Endpoint()  # fresh T=1 state for the new session
             if self.adversary is not None:
                 self.adversary = T1Adversary(self.adversary.name, self.t1)
             return frame(RDR_DATABLOCK, seq, self.atr,
@@ -393,24 +413,49 @@ def main(argv=None) -> int:
                     choices=["wtx-storm", "seq-violation", "chain-abort"],
                     help="T=1 misbehavior instrument (host-stack "
                          "characterization; wtx-storm[:m], seq-violation)")
+    ap.add_argument("--t1", default=None, choices=["twin", "rust"],
+                    help="T=1 endpoint behind the pcscd path: the Python "
+                         "twin, or the firmware's own t1.rs via the "
+                         "t1_endpoint_stdio example (real code on the wire). "
+                         "Default: rust wherever T1_ENDPOINT_STDIO names a "
+                         "binary, else twin")
+    ap.add_argument("--card-took-ms", type=int, default=0, metavar="N",
+                    help="with --t1 rust: how long the simulated card took "
+                         "to answer (drives the real endpoint's WTX decision)")
+    ap.add_argument("--t1-endpoint", default=None, metavar="PATH",
+                    help="path to a built t1_endpoint_stdio binary "
+                         "(else $T1_ENDPOINT_STDIO, else cargo build)")
     args = ap.parse_args(argv)
+
+    # The tier that provides the real endpoint runs the firmware's code
+    # everywhere the simulator is launched — no test has to opt in and
+    # none can silently fall back to the twin's behaviour.
+    t1_backend = args.t1 or ("rust" if os.environ.get("T1_ENDPOINT_STDIO")
+                             else "twin")
 
     table = parse_script(args.script) if args.script else {}
     fixed = bytes.fromhex(args.respond) if args.respond else None
     sim = GemPcSim(bytes.fromhex(args.atr), table, fixed,
                    adversary=args.t1_adversary,
-                   self_marked=args.self_marked)
+                   self_marked=args.self_marked,
+                   t1_backend=t1_backend,
+                   card_took_ms=args.card_took_ms,
+                   t1_endpoint=args.t1_endpoint)
     sim.die_after = args.session_dies_after
     sim.on_death = args.on_death
     sim.die_after = args.session_dies_after
 
     master, slave = pty.openpty()
     print(Path(os.ttyname(slave)), flush=True)  # the reader.conf DEVICENAME
+    # Positive evidence of WHICH T=1 code is on the wire: the lane tests
+    # pass on both backends, so a log or capture must be able to tell
+    # which one answered.
+    print(f"gempc-sim: t1 backend={t1_backend}", file=sys.stderr, flush=True)
     capture = None
     if args.capture:
         capture = open(args.capture, "a", buffering=1)
         capture.write(json.dumps({"event": "session", "atr": args.atr,
-                                  "t": time.time()}) + "\n")
+                                  "t1": t1_backend, "t": time.time()}) + "\n")
     noise = (b"ets Jul 20 2026\r\nrst:0x1 (POWERON_RESET),boot:0x13 "
              b"(SPI_FAST_FLASH_BOOT)\r\n" * 4)[:args.boot_noise] if args.boot_noise else b""
     serve(master, sim, args.once or None, capture=capture, boot_noise=noise,
