@@ -245,6 +245,21 @@ def pid_alive(pid: int) -> bool:
         return False
 
 
+def pid_is_renode(pid: int, launcher: str) -> bool:
+    """True when `pid` is a live process running THIS Renode install: its
+    executable is the launcher, or its command line names the install dir
+    (the launcher may exec a runtime binary)."""
+    launcher = os.path.realpath(launcher)
+    install = os.path.dirname(launcher)
+    try:
+        if os.path.realpath(f"/proc/{pid}/exe") == launcher:
+            return True
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    return install.encode() in cmdline
+
+
 def kill_pid(pid: int) -> None:
     """TERM, wait up to 10 s, KILL - for pids THIS rig recorded, never a name."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -804,7 +819,14 @@ class Rig:
                 self.proc.kill()
                 self.proc.wait(timeout=10)
         if self.renode_pid is not None and (self.proc is None or self.renode_pid != self.proc.pid):
-            kill_pid(self.renode_pid)
+            # A pid-file pid (Renode's launcher forks) is ours only while
+            # it still runs OUR Renode: one that died early frees the
+            # number for any process on this host.
+            if pid_is_renode(self.renode_pid, str(self.renode())):
+                kill_pid(self.renode_pid)
+            else:
+                self.cleanup_lines.append(
+                    f"FAIL pid {self.renode_pid} is not our Renode - left alone")
         self.cleanup_lines.append(f"STOPPED   renode pid {self.renode_pid} (gone={not self.renode_alive()})")
 
     # --------------------------------------------------------------- bench
