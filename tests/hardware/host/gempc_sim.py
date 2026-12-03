@@ -413,10 +413,12 @@ def main(argv=None) -> int:
                     choices=["wtx-storm", "seq-violation", "chain-abort"],
                     help="T=1 misbehavior instrument (host-stack "
                          "characterization; wtx-storm[:m], seq-violation)")
-    ap.add_argument("--t1", default="twin", choices=["twin", "rust"],
+    ap.add_argument("--t1", default=None, choices=["twin", "rust"],
                     help="T=1 endpoint behind the pcscd path: the Python "
                          "twin, or the firmware's own t1.rs via the "
-                         "t1_endpoint_stdio example (real code on the wire)")
+                         "t1_endpoint_stdio example (real code on the wire). "
+                         "Default: rust wherever T1_ENDPOINT_STDIO names a "
+                         "binary, else twin")
     ap.add_argument("--card-took-ms", type=int, default=0, metavar="N",
                     help="with --t1 rust: how long the simulated card took "
                          "to answer (drives the real endpoint's WTX decision)")
@@ -425,12 +427,18 @@ def main(argv=None) -> int:
                          "(else $T1_ENDPOINT_STDIO, else cargo build)")
     args = ap.parse_args(argv)
 
+    # The tier that provides the real endpoint runs the firmware's code
+    # everywhere the simulator is launched — no test has to opt in and
+    # none can silently fall back to the twin's behaviour.
+    t1_backend = args.t1 or ("rust" if os.environ.get("T1_ENDPOINT_STDIO")
+                             else "twin")
+
     table = parse_script(args.script) if args.script else {}
     fixed = bytes.fromhex(args.respond) if args.respond else None
     sim = GemPcSim(bytes.fromhex(args.atr), table, fixed,
                    adversary=args.t1_adversary,
                    self_marked=args.self_marked,
-                   t1_backend=args.t1,
+                   t1_backend=t1_backend,
                    card_took_ms=args.card_took_ms,
                    t1_endpoint=args.t1_endpoint)
     sim.die_after = args.session_dies_after
@@ -439,11 +447,15 @@ def main(argv=None) -> int:
 
     master, slave = pty.openpty()
     print(Path(os.ttyname(slave)), flush=True)  # the reader.conf DEVICENAME
+    # Positive evidence of WHICH T=1 code is on the wire: the lane tests
+    # pass on both backends, so a log or capture must be able to tell
+    # which one answered.
+    print(f"gempc-sim: t1 backend={t1_backend}", file=sys.stderr, flush=True)
     capture = None
     if args.capture:
         capture = open(args.capture, "a", buffering=1)
         capture.write(json.dumps({"event": "session", "atr": args.atr,
-                                  "t": time.time()}) + "\n")
+                                  "t1": t1_backend, "t": time.time()}) + "\n")
     noise = (b"ets Jul 20 2026\r\nrst:0x1 (POWERON_RESET),boot:0x13 "
              b"(SPI_FAST_FLASH_BOOT)\r\n" * 4)[:args.boot_noise] if args.boot_noise else b""
     serve(master, sim, args.once or None, capture=capture, boot_noise=noise,
