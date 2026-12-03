@@ -26,7 +26,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ESP-IDF the stale state there says (the bench built v5.2.3 for a full day
 # while the manifest said v5.2.4/v5.5.1). Pinning the workspace explicitly
 # makes the [package.metadata.esp-idf-sys] esp_idf_version pin authoritative.
-export CARGO_WORKSPACE_DIR="${SCRIPT_DIR}/../.."
+# Canonical: the esp-idf-sys CMakeCache records ABSOLUTE canonical paths and
+# the contamination guard below compares literally — an uncanonicalised
+# ".../firmware/esp32-ccid/../.." never matched this checkout's OWN cache.
+export CARGO_WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 # Bench default: global ~/.cargo/config.toml pins target-dir to ~/.cargo-target
 # (shared across checkouts); honor an explicit CARGO_TARGET_DIR if set.
@@ -583,9 +586,19 @@ if [ "${DRY_RUN}" -eq 0 ]; then
             warn "stale esp-idf-sys build: ${out_build}"
             warn "  reason: ${contaminated} — not this workspace"
             warn "  removing the contaminated build dir (full IDF rebuild follows, ~10 min)"
-            rm -rf "$(dirname "$(dirname "$(dirname "$(dirname "${out_build}")")")")"
+            # TWO dirnames up = the esp-idf-sys-<hash> dir this warning names.
+            # Four (as written until 2026-12-03) reached the whole profile dir
+            # (…/debug or …/release of that target) and deleted every other
+            # artifact in it — the coredump-decode ELF included.
+            rm -rf "$(dirname "$(dirname "${out_build}")")"
         fi
     done
+fi
+
+# Test seam (tests/hardware/host/test_build_sh_espidf_cache_guard.py): run
+# only the guard above against $CARGO_TARGET_DIR, then report.
+if [ "${BUILD_SH_PURGE_ONLY:-0}" = "1" ]; then
+    exit 0
 fi
 
 # #527: embuild silently ignores a RELATIVE ESP_IDF_SDKCONFIG (falls back
