@@ -521,14 +521,9 @@ def test_7309_invalid_rblock_b6_set(tmp_path, request, backend):
 
 
 @pytest.mark.timeout(90)
-@pytest.mark.xfail(strict=True, reason=(
-    "FIRMWARE SIDE (both backends: t1.rs and its twin): after the endpoint ACKs a "
-    "terminal chain piece, the terminal's R(N(R)=0, EDC error) '00 81 00 81' is "
-    "answered by retransmitting the STALE S(IFS response) '00 E1 01 FE 1E' (the "
-    "chain-ACK path never updates last_sent), not the chain ACK R(1) '00 90 00 90'. "
-    "The terminal takes it for a wrong S-response (R again by rule 7.2), then "
-    "resynchronizes; the exchange still ends 9000. ISO 7816-3 11.5.3.3 expects the "
-    "UICC's last block, the ACK."))
+# Was xfail(strict) until #642: the chain-ACK path never updated last_sent, so
+# the terminal's R(0, EDC error) got the stale S(IFS response) instead of the
+# chain ACK. ISO 7816-3 11.5.3.3 - retransmit the last block sent, the ACK.
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_7309_endpoint_retransmits_its_chain_ack(tmp_path, request, backend):
     run = _run(tmp_path, request, backend, "rbad-edc", [[A_CHAINED]])
