@@ -1765,6 +1765,12 @@ no bench. Stock-take, research and roadmap: issue #632.
    `SCARD_E_NO_SMARTCARD`; NOT the card side (no I2C/MFRC522 model), NOT in CI.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
+- **Property-based**: `test_t1_hypothesis.py` runs a Hypothesis rule-based
+  state machine over the real `t1.rs` endpoint — bounded progress (an
+  always-enabled recovery rule), wire-format and reference-model
+  invariants. Needs `hypothesis` (CI's `virtual-stack` job installs it
+  and REQUIRES the test; elsewhere it skips). Larger budget:
+  `T1_HYPOTHESIS_EXAMPLES=3000 T1_HYPOTHESIS_STEPS=40`.
 
 ## Device CI: the hil-bench nightly + generated STATUS.md (2026-10-14, #183)
 

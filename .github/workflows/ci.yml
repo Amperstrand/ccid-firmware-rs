@@ -1211,7 +1211,7 @@ jobs:
       # tests that need more must SKIP here (and run in the -pcscd tier),
       # never error.
       - name: Install pyserial + pytest
-        run: pip install pyserial pytest pytest-timeout
+        run: pip install pyserial pytest pytest-timeout hypothesis
       # The real T=1 endpoint for the simulator (`gempc_sim.py --t1 rust`
       # and test_t1_rust_endpoint.py): built once here, and REQUIRED —
       # with T1_RUST_REQUIRED set a missing binary fails, never skips.
@@ -1223,6 +1223,7 @@ jobs:
           cargo build -p ccid-service --example t1_endpoint_stdio --target x86_64-unknown-linux-gnu
           echo "T1_ENDPOINT_STDIO=$PWD/target/x86_64-unknown-linux-gnu/debug/examples/t1_endpoint_stdio" >> "$GITHUB_ENV"
           echo "T1_RUST_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "T1_HYPOTHESIS_REQUIRED=1" >> "$GITHUB_ENV"
       - name: Host test suite (pyserial tier)
         run: python3 -m pytest tests/hardware/host/ -q -rs --timeout=300
       - name: Battery on the simulator (case table + fuzz + soak)
