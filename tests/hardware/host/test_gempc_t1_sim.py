@@ -53,6 +53,18 @@ def test_chaining_acks_pieces_then_assembles():
     assert kind == "apdu" and out == APDU
 
 
+def test_chain_ack_is_retransmitted_on_r_block():
+    # Mirror of the t1.rs unit test (#641): after a chain ACK, any terminal
+    # R-block gets the ACK again.
+    ep = T1Endpoint()
+    kind, ack = send(ep, i_pcb(0, True, 0), bytes(32))
+    assert kind == "imm" and ack == block(r_pcb(1, 0))
+    for err in (0, 1):
+        assert ep.feed(block(r_pcb(0, err))) == ("imm", block(r_pcb(1, 0)))
+    kind, out = send(ep, i_pcb(1, False, 0), bytes(8))
+    assert kind == "apdu" and len(out) == 40
+
+
 def test_response_chaining_splits_at_ifsd():
     ep = T1Endpoint()
     ep.send_ifsc = 16  # as if the host negotiated a small IFSD

@@ -85,6 +85,15 @@ if "pytest" in __import__("sys").modules:
         assert ep.feed(block(s_pcb(WTX, True), b"\x02")) == ("imm", block(i_pcb(0, False, 1)))
         assert ep.counters() == (1, 1)
 
+    def test_chain_ack_is_retransmitted_on_r_block(ep):
+        # ISO 7816-3 Rule 7.4.2 (#641): a terminal R-block after a chain ACK
+        # asks for the ACK again — not the previous S-response.
+        assert ep.feed(block(i_pcb(0, True, 0), b"\xaa" * 32)) == ("imm", block(r_pcb(1)))
+        for err in (0, 1):
+            assert ep.feed(block(r_pcb(0, err))) == ("imm", block(r_pcb(1))), (
+                f"R(err={err}) must get the ACK again")
+        assert ep.feed(block(i_pcb(1, False, 0), b"\xbb" * 8)) == ("apdu", b"\xaa" * 32 + b"\xbb" * 8)
+
     def test_abort_during_pending_wtx_drops_the_staged_answer(ep):
         # #631: a late WTX grant must not deliver the aborted answer.
         assert ep.feed(block(i_pcb(0, False, 0), b"\x00"))[0] == "apdu"

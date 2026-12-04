@@ -194,7 +194,7 @@ class T1Endpoint:
                     return ("imm", self.retry_first_frame)
             # Rule 5: R(N(R)) requests I(N(S) = N(R)); also the re-ACK of a
             # chain piece whose R was lost (host_ns == ns ^ 1).
-            return ("imm", block(r_pcb(self.host_ns, 0)))
+            return self._chain_ack()
         if len(inf) > self.host_ifsd:
             return self._bad()
         if len(self.recv_chain) + len(inf) > MAX_RELAY:
@@ -205,7 +205,7 @@ class T1Endpoint:
         # only when N(R) differs from the N(S) it just sent.
         self.host_ns ^= 1
         if more:
-            return ("imm", block(r_pcb(self.host_ns, 0)))
+            return self._chain_ack()
         apdu, self.recv_chain = bytes(self.recv_chain), []
         return ("apdu", apdu)
 
@@ -239,6 +239,14 @@ class T1Endpoint:
         self.retry_ns = self.host_ns ^ 1
         self.retry_first_frame = first
         return first
+
+    def _chain_ack(self):
+        """Mirror of t1.rs `chain_ack`: the R(N(R)) for the piece just
+        accepted, kept as the block to retransmit when the terminal's
+        R-block asks for it (Rule 7.4.2; #641)."""
+        ack = block(r_pcb(self.host_ns, 0))
+        self.last_sent = ack
+        return ("imm", ack)
 
     def _take_next_chain_block(self) -> bytes | None:
         if not self.send_chain:

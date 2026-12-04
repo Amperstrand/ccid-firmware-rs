@@ -321,7 +321,7 @@ impl T1Endpoint {
                     // §11.6.3.2 Rule 5: R(N(R)) requests I(N(S) = N(R)). This
                     // is also the re-ACK of a chain piece whose R was lost
                     // (host_ns = ns ^ 1): never re-append it.
-                    return FeedResult::Immediate(block(r_pcb(self.host_ns, 0), &[]));
+                    return self.chain_ack();
                 }
                 if inf.len() > self.host_ifsd {
                     return self.bad_block();
@@ -338,7 +338,7 @@ impl T1Endpoint {
                 // how every chained APDU used to livelock (2026-12-02).
                 self.host_ns ^= 1;
                 if more {
-                    return FeedResult::Immediate(block(r_pcb(self.host_ns, 0), &[]));
+                    return self.chain_ack();
                 }
                 let apdu = core::mem::replace(&mut self.recv_chain, Vec::new());
                 FeedResult::Apdu(apdu)
@@ -393,6 +393,18 @@ impl T1Endpoint {
                 FeedResult::Immediate(rsp)
             }
         }
+    }
+
+    /// R(N(R)) for the piece just accepted — and, as of 2026-12-04, the
+    /// block to retransmit when the terminal's R-block asks for it (ISO
+    /// 7816-3 Rule 7.4.2; ETSI TS 102 230-1 §7.3.8/7.3.9, found by the
+    /// lane scenarios in #641). The R-block handler replays `last_sent`;
+    /// a chain ACK that never got stored there came back as the previous
+    /// S-response.
+    fn chain_ack(&mut self) -> FeedResult {
+        let ack = block(r_pcb(self.host_ns, 0), &[]);
+        self.last_sent = Some(ack.clone());
+        FeedResult::Immediate(ack)
     }
 
     fn on_s_response(&mut self, kind: SKind, inf: &[u8]) -> FeedResult {
@@ -1035,6 +1047,33 @@ mod tests {
                 assert_eq!(r[1], s_pcb(SKind::Abort, true), "no stale card answer")
             }
             other => panic!("expected retransmit of the ABORT response, got {other:?}"),
+        }
+    }
+
+    /// ETSI TS 102 230-1 §7.3.8/7.3.9 through the lane scenarios (#641):
+    /// after the endpoint ACKs a chained piece, a terminal R-block — EDC
+    /// error or not — asks for that ACK again. It used to replay the
+    /// previous S-response (`00 E1 01 FE 1E` instead of `00 90 00 90`).
+    #[test]
+    fn chain_ack_is_retransmitted_on_r_block() {
+        let mut ep = T1Endpoint::new();
+        let _ = ep.feed(&block(s_pcb(SKind::Ifs, false), &[0xFE]));
+        match ep.feed(&host_i(0, true, 0, &[0xAA; 32])) {
+            FeedResult::Immediate(ack) => assert_eq!(ack[1], r_pcb(1, 0)),
+            other => panic!("expected the chain ACK, got {other:?}"),
+        }
+        for err in [0u8, 1] {
+            match ep.feed(&block(r_pcb(0, err), &[])) {
+                FeedResult::Immediate(r) => {
+                    assert_eq!(r[1], r_pcb(1, 0), "R(err={err}) must get the ACK again")
+                }
+                other => panic!("expected the ACK retransmitted, got {other:?}"),
+            }
+        }
+        // the chain itself is undisturbed: the final piece still assembles
+        match ep.feed(&host_i(1, false, 0, &[0xBB; 8])) {
+            FeedResult::Apdu(a) => assert_eq!(a.len(), 40),
+            other => panic!("expected Apdu, got {other:?}"),
         }
     }
 
