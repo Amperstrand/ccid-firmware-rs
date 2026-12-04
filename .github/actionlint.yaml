@@ -1,0 +1,7 @@
+# actionlint configuration (https://github.com/rhysd/actionlint#configuration).
+# Read by the `workflow-lint` job (ci.yml) and by a local
+# `actionlint -shellcheck= -pyflakes=` run from the repo root.
+self-hosted-runner:
+  labels:
+    - bench       # ai-legion-bench: systemd gh-runner-bench on the bench host (AGENTS.md "Device CI")
+    - legion-vm   # the fuzz-nightly self-hosted leg

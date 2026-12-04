@@ -1309,6 +1309,32 @@ jobs:
           fi
           [ "$bad" = "0" ]
 
+  workflow-lint:
+    # Regression lock for the "workflow GitHub cannot parse" class
+    # (2026-12-04: renode-usb.yml sat unparsable on main for 6 h. #635 put
+    # the runner context in a workflow-level env, #638 "fixed" it into a
+    # job-level one; both are rejected, and a rejected file leaves NO failed
+    # check on any PR or commit). actionlint names the defect exactly:
+    # `context "runner" is not allowed here`. The shellcheck and pyflakes
+    # integrations are OFF on purpose: 59 style notes would bury this signal.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: 'false' }
+      - name: Install actionlint 1.7.12 (sha256-pinned)
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tgz"
+          curl -fsSL --retry 5 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -version
+      - name: Lint every workflow file (fails on what GitHub refuses to run)
+        run: |
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -color never
+
   ci-ok:
     # Required-check aggregator for branch protection: tier-gated legs skip
     # as SUCCESS (job-level if), so this one stable job name — not the
@@ -1336,6 +1362,7 @@ jobs:
       - crates-lint
       - virtual-stack
       - virtual-stack-pcscd
+      - workflow-lint
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:

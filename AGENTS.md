@@ -641,6 +641,7 @@ nobody ran them at the head; the push-to-main run caught it (as designed)
 | `esp32-host-test` | primary | ESP32 host-side tests (no Xtensa toolchain in CI) | `cargo test --target x86_64-unknown-linux-gnu` (from `firmware/esp32-ccid/`) |
 | `crates-lint` | primary | Quality blind-spot closer (2026-10-17): the three members NO other job clippy'd (pn7160-nci, ccid-pcsc-host, ccid-host-tools) + pn7160-nci's never-compiled no_std cfg | `cargo check -p pn7160-nci --no-default-features`; `cargo clippy -p pn7160-nci -p ccid-pcsc-host -p ccid-host-tools -- -D warnings` |
 | `python-collect` | primary | Collection gate in a MINIMAL env (pytest only — no pyscard/pyserial/labgrid) + ruff correctness lint (F+E9, `ruff.toml`) + stdlib unit tests for scripts | `ruff check scripts tests/hardware host-tools`; `python3 scripts/test_gen_status.py`; `python3 -m pytest tests/hardware/ --collect-only -q` |
+| `workflow-lint` | primary | actionlint over every workflow file — the GitHub-parse class (a file GitHub cannot parse leaves NO failed check on any PR; see "Workflow-parse lesson") | `actionlint -shellcheck= -pyflakes=` (1.7.12, sha256-pinned; self-hosted labels declared in `.github/actionlint.yaml`) |
 | `ci-ok` | — | required-check aggregator over the PRIMARY tier only | — |
 
 **Why `python-collect` exists** (found live 2026-10-11): a duplicate
@@ -1786,6 +1787,9 @@ no bench. Stock-take, research and roadmap: issue #632.
   main for 6 h (#638 moved the expression, not the bug). Oracle for any new or
   edited workflow: push a scratch branch and list runs for its head — a
   dispatch-only file must create none.
+  Since 2026-12-04 the primary-tier `workflow-lint` job runs actionlint on
+  every workflow file; it reports this exact class (`context "runner" is not
+  allowed here`) in both forms #635 and #638 shipped.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
 - **Property-based**: `test_t1_hypothesis.py` runs a Hypothesis rule-based
