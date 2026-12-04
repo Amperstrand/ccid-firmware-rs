@@ -1753,9 +1753,16 @@ no bench. Stock-take, research and roadmap: issue #632.
   ENUMERATES with the production libccid — under Renode 1.17.1 with
   opendm40's `USB.DWC2_OTG` model (MIT, pinned) it serves the running
   system pcscd over Renode's USB/IP by hotplug (card-less status,
-  GET_FEATURE_REQUEST, Escape 0xD0 proven; NOT the card side / slot-change
-  interrupt). One command: `python3 tests/hardware/renode/run_f469_usbip.py`
-  (README there; CI leg `renode-usb.yml`, workflow_dispatch only). The
+  GET_FEATURE_REQUEST, Escape 0xD0 proven). `--card` gives the contact
+  path a card: a host-side ISO 7816-3 card (`iso7816_card.py`) on USART2
+  with Renode's built-in DWT and a GPIO sink on PWR/RST — the unmodified
+  firmware reads its ATR and relays T=1 APDUs through the system pcscd
+  (SELECT → 9000, GET DATA CPLC). The card bytes ride the Renode monitor
+  at ~0.1 s per byte (the proper fix is a socket-driven C# UART — not
+  done); NOT covered: T=0, chained/long blocks, ORE under bursts, the
+  slot-change interrupt. One command:
+  `python3 tests/hardware/renode/run_f469_usbip.py [--card]` (README
+  there; CI leg `renode-usb.yml`, workflow_dispatch only). The
   ESP32 m5stick image now boots AND serves CCID card-less under Espressif's
    QEMU 9.2.2 (`esp32`), enumerated by a real pcscd LANE (private instance,
    real libccidtwin): rig `tests/hardware/qemu/` (`esp32_image.sh` makes the
@@ -1770,6 +1777,15 @@ no bench. Stock-take, research and roadmap: issue #632.
   fault as §7.3 words it, read from the `--capture` wire, and records where it
   does not as `xfail(strict=True)` with wire bytes (plus one firmware-side
   finding). Non-vacuity: `T1_ETSI_MUTATION_ALL=1` removes every injection.
+- **Workflow-parse lesson (2026-12-04)**: the `runner` context is STEP-level
+  only — `${{ runner.temp }}` in a workflow- OR job-level `env:` makes GitHub
+  reject the whole file, and a file it cannot parse leaves NO failed check on
+  any PR or commit. The only traces: a job-less `push` run failing in 0 s on
+  every push carrying the file, and the registry naming it by PATH (`gh api
+  repos/<owner>/<repo>/actions/workflows`). `renode-usb.yml` sat unparsable on
+  main for 6 h (#638 moved the expression, not the bug). Oracle for any new or
+  edited workflow: push a scratch branch and list runs for its head — a
+  dispatch-only file must create none.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
 
