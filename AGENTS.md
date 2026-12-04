@@ -628,6 +628,14 @@ evidence comment. #398 landed with three secondary legs red because
 nobody ran them at the head; the push-to-main run caught it (as designed)
 — at the cost of a red main and two repair PRs.
 
+**What counts (2026-12-04):** anything the firmware builds against — `crates/**` —
+and `.github/workflows/**` (build dispatch), not only `firmware/**`. #642 changed
+a shared crate and was merged without the secondary tier; nothing rotted, but the
+rule had to be re-read to know it applied. On the bench host `.omo/merge_gate.py`
+enforces it: a PR touching those paths is ineligible unless it carries
+`ci-full-matrix` AND every secondary leg of the latest CI run for its head ran
+green (a skipped leg, or a stale check-run from a cancelled run, is no evidence).
+
 | Job | Tier | Purpose | Commands |
 |---|---|---|---|
 | `changes` | — | paths-filter (PR) / all-true (schedule + dispatch) — decides which families run | dorny/paths-filter |
@@ -1790,6 +1798,9 @@ no bench. Stock-take, research and roadmap: issue #632.
   Since 2026-12-04 the primary-tier `workflow-lint` job runs actionlint on
   every workflow file; it reports this exact class (`context "runner" is not
   allowed here`) in both forms #635 and #638 shipped.
+  Its **first dispatch** (2026-12-04 08:44, `main` @ `b2191b3f4`) was green on the
+  `bench` runner: 38 tests, both modes — card-less, and a virtual card (ATR, T=1,
+  SELECT → `9000`, GET DATA CPLC) through the real system pcscd; cleanup verified.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
 - **Property-based**: `test_t1_hypothesis.py` runs a Hypothesis rule-based
