@@ -1836,7 +1836,7 @@ no bench. Stock-take, research and roadmap: issue #632.
 > python3 -m pytest tests/hardware/labgrid/ -v --hil \
 >   --ignore=tests/hardware/labgrid/test_gp_lifecycle_hil.py \
 >   --timeout=240 --timeout-method=signal --junitxml=hil-junit.xml
-> python3 scripts/gen_status.py --junit hil-junit.xml      # remaining flags: hil-bench.yml, `status` job
+> python3 scripts/gen_status.py --inventory inventory.json --junit hil-junit.xml --commit <rev>
 > ```
 >
 > SKIP is still not FAIL (card moved, board detached, place busy), and the GP
