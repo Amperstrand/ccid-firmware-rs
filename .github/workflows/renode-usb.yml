@@ -46,6 +46,14 @@ jobs:
     name: real F469 ELF over Renode USB/IP (system pcscd)
     runs-on: [self-hosted, bench]
     timeout-minutes: 20
+    # `shell: bash` for every step = `bash --noprofile --norc -eo pipefail {0}`.
+    # Unspecified, GitHub runs `bash -e {0}` WITHOUT pipefail - and the rig step
+    # is `pytest ... | tee ...`, so its exit status was tee's: a red rig reported
+    # a green step. Found 2026-12-04 before the workflow's first dispatch; that
+    # dispatch passed (38 tests, both modes), read from pytest's own output.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with: { submodules: 'false' }
