@@ -23,6 +23,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -489,6 +490,60 @@ def test_card_monitor_has_no_receive_timeout():
         assert mon.closed.is_set()
     finally:
         srv.close()
+
+
+def test_card_loop_answers_from_the_renode_log(tmp_path):
+    """The card's I/O loop end to end, in process: synthetic renode.out
+    lines in (pin levels, firmware bytes), `sysbus.usart2 WriteChar`
+    commands out on the monitor socket, and a clean exit when the monitor
+    goes away. The same lines the bench produced on 2026-12-03/04."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    out, log = tmp_path / "renode.out", tmp_path / "card.log"
+    out.write_text("")
+    args = card.argparse.Namespace(monitor_port=srv.getsockname()[1], renode_out=out, log=log,
+                                   atr_delay_ms=1, gap_ms=20, rsp_delay_ms=1)
+    worker = threading.Thread(target=card.run, args=(args,), daemon=True)
+    worker.start()
+    deadline_ready = time.monotonic() + 5
+    conn, _ = srv.accept()                       # the card's monitor connection
+    conn.settimeout(5)
+    got = bytearray()
+
+    def feed(lines):
+        """What Renode's stdout would have logged."""
+        with open(out, "a", encoding="utf-8") as fh:
+            fh.writelines("[00:31:24.9841] [INFO] " + l + "\n" for l in lines)
+
+    def expect(want: bytes):
+        deadline = time.monotonic() + 5
+        while bytes(want) not in bytes(got) and time.monotonic() < deadline:
+            got.extend(conn.recv(4096))
+        assert bytes(got).endswith(want), (bytes(got)[-120:], want)
+
+    def commands(*data: bytes) -> bytes:
+        return b"".join(b"sysbus.usart2 WriteChar 0x%02X\n" % b for d in data for b in d)
+
+    while "CARD READY" not in log.read_text() and time.monotonic() < deadline_ready:
+        time.sleep(0.02)
+    feed(["gpioPortG.cardpins: CARDPIN 1 = 0", "gpioPortG.cardpins: CARDPIN 0 = 0"])
+    time.sleep(0.1)                               # VCC on with RST low: no ATR yet
+    assert got == b""
+    feed(["gpioPortG.cardpins: CARDPIN 1 = 1"])
+    expect(commands(card.ATR))                    # RST released -> the ATR, one monitor command per byte
+    got.clear()
+    feed([f"usart2: CARDUART TX 0x{b:02X}" for b in PROBE_IFS_REQUEST])
+    expect(commands(PROBE_IFS_RESPONSE))          # the firmware's own S(IFS request)
+    got.clear()
+    feed([f"usart2: CARDUART TX 0x{b:02X}" for b in PROBE_SELECT_BLOCK])
+    expect(commands(PROBE_SELECT_ANSWER))         # a T=1 I-block -> 9000 in an I-block
+    conn.close()
+    srv.close()                                   # Renode gone: the card ends by itself
+    worker.join(5)
+    assert not worker.is_alive()
+    text = log.read_text()
+    assert "ATR #1" in text and "-> ATR #1" in text and text.rstrip().endswith("CARD STOP: monitor connection closed")
 
 
 def test_pcsc_status_fields_handle_both_pyscard_layouts():
