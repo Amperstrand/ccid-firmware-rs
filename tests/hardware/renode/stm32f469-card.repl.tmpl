@@ -1,0 +1,25 @@
+// Card-present additions (run_f469_usbip.py --card): appended by render_rig()
+// to the card-less platform (stm32f469-ccid.repl.tmpl) - do not edit.
+//
+// dwt: the Cortex-M DWT cycle counter the firmware's DwtWatchdog reads at
+// 0xE0001004 (firmware/ccid-firmware/src/dwt_watchdog.rs, arm::cyccnt; the
+// init only sets DEMCR.TRCENA and DWT_CTRL.CYCCNTENA). The card-less rig
+// maps nothing here, so CYCCNT reads 0 and read_atr's 50 ms inter-byte
+// loop (smartcard.rs:688) never ends. Renode's built-in model
+// (renode-infrastructure src/Emulator/Cores/Arm-M/DWT.cs) is a LimitTimer
+// fed by VIRTUAL time at `frequency` Hz while CYCCNTENA is set - the same
+// shape platforms/cpus/stm32f777.repl uses. frequency = SYSCLK_HZ
+// (smartcard.rs:31).
+dwt: Miscellaneous.DWT @ sysbus 0xE0001000
+    frequency: 168000000
+
+// RST (PG10, low = asserted) and PWR (PC5, low = VCC on) are the firmware's
+// outputs (firmware/ccid-firmware/src/board_config.rs f469::setup). The sink
+// logs their levels for iso7816_card.py (card_pins.cs).
+cardpins: Miscellaneous.CardPins @ gpioPortG 10
+
+gpioPortC:
+    5 -> cardpins@0
+
+gpioPortG:
+    10 -> cardpins@1
