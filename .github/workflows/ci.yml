@@ -1223,6 +1223,7 @@ jobs:
           cargo build -p ccid-service --example t1_endpoint_stdio --target x86_64-unknown-linux-gnu
           echo "T1_ENDPOINT_STDIO=$PWD/target/x86_64-unknown-linux-gnu/debug/examples/t1_endpoint_stdio" >> "$GITHUB_ENV"
           echo "T1_RUST_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "T1_ETSI_MUTATION_ALL=1" >> "$GITHUB_ENV"
       - name: Host test suite (pyserial tier)
         run: python3 -m pytest tests/hardware/host/ -q -rs --timeout=300
       - name: Battery on the simulator (case table + fuzz + soak)
@@ -1269,6 +1270,7 @@ jobs:
           cargo build -p ccid-service --example t1_endpoint_stdio --target x86_64-unknown-linux-gnu
           echo "T1_ENDPOINT_STDIO=$PWD/target/x86_64-unknown-linux-gnu/debug/examples/t1_endpoint_stdio" >> "$GITHUB_ENV"
           echo "T1_RUST_REQUIRED=1" >> "$GITHUB_ENV"
+          echo "T1_ETSI_MUTATION_ALL=1" >> "$GITHUB_ENV"
       - name: Host test suite, reporting skips
         run: python3 -m pytest tests/hardware/host/ -q -rs --timeout=600 | tee pcscd-tier.log
       # An all-skipped run is a FALSE green, and this tier's whole reason
