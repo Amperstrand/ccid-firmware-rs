@@ -1756,7 +1756,13 @@ no bench. Stock-take, research and roadmap: issue #632.
   GET_FEATURE_REQUEST, Escape 0xD0 proven; NOT the card side / slot-change
   interrupt). One command: `python3 tests/hardware/renode/run_f469_usbip.py`
   (README there; CI leg `renode-usb.yml`, workflow_dispatch only). The
-   ESP32 m5stick image under Espressif's QEMU still boots, not yet talking.
+  ESP32 m5stick image now boots AND serves CCID card-less under Espressif's
+   QEMU 9.2.2 (`esp32`), enumerated by a real pcscd LANE (private instance,
+   real libccidtwin): rig `tests/hardware/qemu/` (`esp32_image.sh` makes the
+   image), one env var — `QEMU_ESP32_IMAGE=<image> python3 -m pytest
+   tests/hardware/host/test_qemu_esp32_lane.py`. Proven: the lane pcscd logs
+   `Firmware: GemPC Twin ESP32 1.0`; `SCardConnect` →
+   `SCARD_E_NO_SMARTCARD`; NOT the card side (no I2C/MFRC522 model), NOT in CI.
 - **ETSI TS 102 230-1 §7.3 scenarios** (`test_t1_etsi_scenarios.py`): the free
   proxy for the paywalled ISO 7816-3 T=1 test definitions, run through the
   serial lane with a scripted UICC (`--t1-adversary script:<steps>`, both
@@ -1780,8 +1786,11 @@ no hand-maintained works/doesn't-work prose anywhere.
 
 Rules and lessons (all paid for 2026-10-14):
 
-1. **The runner executes as root on a PUBLIC repo** — `hil-bench` must
-   never gain pull_request/pull_request_target triggers (fork code =
+1. **The runner executes as `ubuntu` with passwordless sudo on the bench
+   host — effectively root on a PUBLIC repo** (corrected 2026-12-03: it does
+   not run as root; `gh-runner-bench.service` is `User=ubuntu` and sudo is
+   `(ALL) NOPASSWD: ALL`, so the exposure is exactly the same) — `hil-bench`
+   must never gain pull_request/pull_request_target triggers (fork code =
    RCE on the bench). schedule + dispatch only. Runbook + unit template:
    `tools/hil/README.md` §9.
 2. **SKIP ≠ FAIL**: card moved / board detached / place busy = amber
