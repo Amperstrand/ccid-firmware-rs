@@ -8,11 +8,24 @@ runs its real USART2 smartcard-mode session against it - the ATR after
 the T=1 card role, the same one the serial lane uses (the firmware's own
 T=1 endpoint twin, tests/hardware/host/gempc_t1_sim.py).
 
+The card is never silent while it is powered: a block with a bad LEN/LRC
+gets the endpoint's own R(EDC-error) answer, exactly like the firmware's
+T=1 endpoint answers it. Silence is the one failure this rig cannot afford -
+the firmware waits out its (virtual-time) response timeout for minutes of
+real time, answers no other USB request meanwhile, and pcscd drops the
+reader (bench 2026-12-04, PR #640).
+
 Wire path - Renode 1.17.1 has NO working host backend for USART2 (a pyserial
 write to a pty slave never raised RXNE; UART.STM32_UART is not IConnectable
 for `connector Connect`), so both directions ride the Renode monitor/log:
   firmware -> card : the DR-write hook (card-hooks.resc.tmpl) logs
-                     `CARDUART TX 0xNN`; this process tails renode.out.
+                     `CARDUART TX 0xNN` followed by a `CARDUART SEP` line;
+                     this process tails renode.out. Renode collapses
+                     consecutive IDENTICAL log entries (a repeated entry is
+                     not written; the earlier one comes back with a " (N)"
+                     count when a different entry follows) - the SEP line
+                     keeps every byte's entry distinct, and parse_log_line
+                     still understands the " (N)" form.
   card -> firmware : `sysbus.usart2 WriteChar 0xNN` on the monitor socket -
                      ONE monitor command per byte.
   card pins        : PWR (PC5) / RST (PG10) levels arrive as `CARDPIN n = v`
@@ -60,14 +73,22 @@ SW_INS_NOT_SUPPORTED = b"\x6D\x00"
 SELECT_AID = bytes.fromhex("00A4040007A0000000031010")
 # GET DATA CPLC (GlobalPlatform Card Specification, tag 9F7F), Le = 256.
 GET_DATA_CPLC = bytes.fromhex("80CA9F7F00")
-# The virtual card's fixed CPLC answer: a synthetic 8-byte ramp + 9000 (a
-# real CPLC is 42 bytes; short on purpose - every response byte costs ~0.1 s).
-CPLC_DATA = bytes.fromhex("0001020304050607")
+# The virtual card's fixed CPLC answer: a synthetic 4-byte ramp + 9000 (a
+# real CPLC is 42 bytes). Short on purpose: every response byte costs ~0.1 s
+# on the monitor hop and libccid waits only ~3.3 s for a T=1 block with this
+# ATR - 10 wire bytes here cost ~1.1 s (8 data bytes: 1.6 s, measured).
+CPLC_DATA = bytes.fromhex("00010203")
 
 # CardPins local pin numbers (card_pins.cs).
 PIN_PWR, PIN_RST = 0, 1
 
-LOG_EVENT = re.compile(r"CARD(?:PIN (?P<pin>\d) = (?P<level>\d)|UART TX 0x(?P<byte>[0-9A-Fa-f]{2}))")
+# The ` (N)` tail is Renode's log aggregation (Logger.cs
+# FlushAggregatedLogs / TextBackend): identical consecutive entries are
+# counted, not written; when a different entry follows, the counted entry
+# is written once more with " (N)" and that line stands for N copies. The
+# first copy has its own plain line (a run of two logs two plain lines).
+LOG_EVENT = re.compile(r"CARD(?:PIN (?P<pin>\d) = (?P<level>\d)(?: #\d+)?"
+                       r"|UART TX 0x(?P<byte>[0-9A-Fa-f]{2})(?: \((?P<count>\d+)\))?)")
 
 
 # ---------------------------------------------------------------- pure parts
@@ -94,13 +115,14 @@ def atr_tck(atr: bytes) -> int:
 
 
 def parse_log_line(line: str):
-    """A renode.out line -> ('pin', n, level) | ('tx', byte) | None."""
+    """A renode.out line -> ('pin', n, level) | ('tx', byte, copies) | None.
+    `copies` is 1, or N for an aggregated line ("TX 0x00 (2)" = two)."""
     m = LOG_EVENT.search(line)
     if not m:
         return None
     if m.group("pin") is not None:
         return ("pin", int(m.group("pin")), int(m.group("level")))
-    return ("tx", int(m.group("byte"), 16))
+    return ("tx", int(m.group("byte"), 16), int(m.group("count") or 1))
 
 
 def load_t1_sim():
@@ -151,10 +173,11 @@ class CardBrain:
             return [(bytes(block), "PPS-RSP")]
         if self.ep is None:
             return []      # bytes from the reader before any activation: dropped
-        if not load_t1_sim().looks_like_block(block):
-            return []      # not a T=1 block (LEN/LRC): dropped
+        # No pre-filter here: feed() answers a block with a bad LEN/LRC with
+        # R(EDC error) itself. Dropping it silently would leave the firmware
+        # waiting for an answer that never comes.
         kind, out = self.ep.feed(block)
-        if kind == "imm":  # an S-block answer, a chain ACK (R-block) or a retransmit
+        if kind == "imm":  # an S-block answer, a chain ACK (R-block), a retransmit, R(EDC)
             return [(out, "T1 ctrl")]
         return [(self.ep.card_response(answer(out)), "T1 I-block")]
 
@@ -267,7 +290,8 @@ def run(a: argparse.Namespace) -> None:
             while True:
                 event = events.get_nowait()
                 if event[0] == "tx":
-                    frames.feed(event[1], time.monotonic())
+                    for _ in range(event[2]):
+                        frames.feed(event[1], time.monotonic())
                     continue
                 starts_atr = brain.on_pin(event[1], event[2])
                 if starts_atr:

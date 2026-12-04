@@ -211,7 +211,8 @@ def test_render_card_mode_is_the_card_less_rig_plus_inserted_lines(tmp_path):
     i_load = lines.index("machine LoadPlatformDescription @W/stm32f469-ccid.repl")
     assert i_model < i_load
     i_run = lines.index('emulation RunFor "0.3"')
-    hook = 'sysbus.usart2 AddAfterWriteDoubleWordHook 0x04 "self.InfoLog(\'CARDUART TX 0x{:X2}\'.format(value))"'
+    hook = ('sysbus.usart2 AddAfterWriteDoubleWordHook 0x04 "self.InfoLog(\'CARDUART TX 0x{:X2}\'.format(value)); '
+            'self.InfoLog(\'CARDUART SEP\')"')
     assert i_load < lines.index("sysbus.gpioPortC OnGPIO 2 true") < lines.index(hook) < i_run
     assert lines.index(hook) < lines.index('sysbus.usart2 CharacterReceptionDelay "00:00:00.002"') < i_run
     resc = card["resc"]
@@ -362,6 +363,29 @@ PROBE_IFS_RESPONSE = bytes.fromhex("00 E1 01 FE 1E")
 PROBE_SELECT_BLOCK = bytes.fromhex("00 00 0C 00 A4 04 00 07 62 76 01 FF 00 00 00 41")
 PROBE_SELECT_ANSWER = bytes.fromhex("00 10 02 90 00 82")
 
+# Bench evidence 2026-12-04 (PR #640, .omo/renode-runs/20261204T011830): the
+# rig's own SELECT AID (SELECT_AID, LRC 08) as a collapsible hook logged it -
+# Renode wrote the third of three 0x00 as " (2)" and the card saw 15 bytes.
+RIG_SELECT_BLOCK = bytes.fromhex("00 00 0C 00 A4 04 00 07 A0 00 00 00 03 10 10 08")
+R_EDC = bytes.fromhex("00 81 00 81")            # R(N(R)=0, EDC error): the endpoint's bad-block answer
+AGGREGATED_SELECT_LINES = """\
+[01:18:44.5732] [INFO] usart2: CARDUART TX 0x00
+[01:18:44.5732] [INFO] usart2: CARDUART TX 0x00
+[01:18:44.5733] [INFO] usart2: CARDUART TX 0x0C
+[01:18:44.5734] [INFO] usart2: CARDUART TX 0x00
+[01:18:44.5734] [INFO] usart2: CARDUART TX 0xA4
+[01:18:44.5735] [INFO] usart2: CARDUART TX 0x04
+[01:18:44.5735] [INFO] usart2: CARDUART TX 0x00
+[01:18:44.5736] [INFO] usart2: CARDUART TX 0x07
+[01:18:44.5736] [INFO] usart2: CARDUART TX 0xA0
+[01:18:44.5736] [INFO] usart2: CARDUART TX 0x00
+[01:18:44.5736] [INFO] usart2: CARDUART TX 0x00 (2)
+[01:18:44.5738] [INFO] usart2: CARDUART TX 0x03
+[01:18:44.5738] [INFO] usart2: CARDUART TX 0x10
+[01:18:44.5738] [INFO] usart2: CARDUART TX 0x10
+[01:18:44.5739] [INFO] usart2: CARDUART TX 0x08
+"""
+
 
 def test_card_atr_is_the_bench_card_atr_and_valid():
     """GREAT EXPECTATION: tests/hardware/host/gempc_sim.py DEFAULT_ATR (the
@@ -387,7 +411,7 @@ def test_card_answer_table():
     assert card.answer(card.GET_DATA_CPLC) == cplc                     # 80 CA 9F 7F 00
     assert card.answer(bytes.fromhex("80CA9F7F2A")) == cplc            # another Le
     assert card.answer(bytes.fromhex("80CA9F7F")) == cplc              # header match, Le absent
-    assert card.CPLC_DATA == bytes(range(8))                           # the fixed 8-byte ramp
+    assert card.CPLC_DATA == bytes(range(4))                           # the fixed 4-byte ramp: 10 wire bytes
     for other in (bytes.fromhex("80CA004F00"),                          # another GET DATA tag
                   bytes.fromhex("00A40000023F00"),                      # SELECT by path (P1 != 04)
                   bytes.fromhex("00CA9F7F00"),                          # GET DATA, CLA 00
@@ -397,14 +421,32 @@ def test_card_answer_table():
 
 
 def test_card_parse_log_line_matches_renode_shapes():
-    pin = "[23:36:20.5492] [INFO] gpioPortG.cardpins: CARDPIN 1 = 1"
-    assert card.parse_log_line(pin) == ("pin", 1, 1)
-    assert card.parse_log_line("[23:36:23.5028] [INFO] usart2: CARDUART TX 0xc1") == ("tx", 0xC1)
-    assert card.parse_log_line("[23:36:23.5028] [INFO] usart2: CARDUART TX 0x00") == ("tx", 0)
+    pin = "[01:36:14.6103] [INFO] gpioPortG.cardpins: CARDPIN 1 = 0 #1"
+    assert card.parse_log_line(pin) == ("pin", 1, 0)
+    assert card.parse_log_line("[23:36:20.5492] [INFO] gpioPortG.cardpins: CARDPIN 1 = 1") == ("pin", 1, 1)
+    assert card.parse_log_line("[23:36:23.5028] [INFO] usart2: CARDUART TX 0xc1") == ("tx", 0xC1, 1)
+    assert card.parse_log_line("[23:36:23.5028] [INFO] usart2: CARDUART TX 0x00") == ("tx", 0, 1)
+    assert card.parse_log_line("[..] usart2: CARDUART TX 0x00 (2)") == ("tx", 0, 2)    # Renode's aggregation
+    assert card.parse_log_line("[..] usart2: CARDUART TX 0xFF (10)") == ("tx", 0xFF, 10)
     for noise in ("", "[23:36:14.0639] [INFO] System bus created.",
                   "[23:36:20.6008] [INFO] usart2: CARDUART RX 0x3B",       # no read hook in this rig
+                  "[23:36:20.6008] [INFO] usart2: CARDUART SEP",           # the hook's separator entry
                   "[23:36:20.6008] [INFO] usart2: CARDPIN X = 1"):
         assert card.parse_log_line(noise) is None
+
+
+def test_card_parser_rebuilds_a_block_from_an_aggregated_log():
+    """The exact renode.out lines of the failing bench run (15 lines for 16
+    bytes) rebuild the complete block - and so does the collapse-proof hook
+    (a TX entry and a SEP entry per byte)."""
+    events = [card.parse_log_line(l) for l in AGGREGATED_SELECT_LINES.splitlines()]
+    assert len(events) == 15 and all(e[0] == "tx" for e in events)
+    rebuilt = b"".join(bytes([e[1]]) * e[2] for e in events)
+    assert rebuilt == RIG_SELECT_BLOCK
+    hook_lines = [f"usart2: CARDUART {tag}" for b in RIG_SELECT_BLOCK for tag in ("TX 0x%02X" % b, "SEP")]
+    flat = [card.parse_log_line(l) for l in hook_lines]
+    assert [e for e in flat if e] == [("tx", b, 1) for b in RIG_SELECT_BLOCK]
+    assert len([e for e in flat if e is None]) == len(RIG_SELECT_BLOCK)
 
 
 def test_card_brain_starts_exactly_one_atr_per_activation():
@@ -443,15 +485,35 @@ def test_card_brain_t1_role_matches_the_probe_evidence():
     b.on_pin(card.PIN_PWR, 0)
     b.on_pin(card.PIN_RST, 1)
     assert b.on_block(PROBE_IFS_REQUEST) == [(PROBE_IFS_RESPONSE, "T1 ctrl")]
-    assert b.on_block(PROBE_SELECT_BLOCK) == [(PROBE_SELECT_ANSWER, "T1 I-block")]
+    # the rig's own SELECT, complete - three 0x00 in a row:
+    assert b.on_block(RIG_SELECT_BLOCK) == [(PROBE_SELECT_ANSWER, "T1 I-block")]
     cplc = b.on_block(t1.block(t1.i_pcb(1, False, 0), card.GET_DATA_CPLC))
     assert cplc == [(t1.block(t1.i_pcb(1, False, 0), card.CPLC_DATA + b"\x90\x00"), "T1 I-block")]
-    assert cplc[0][0][:3] == b"\x00\x40\x0A" and cplc[0][0][3:13] == card.CPLC_DATA + b"\x90\x00"
+    assert cplc[0][0][:3] == b"\x00\x40\x06" and len(cplc[0][0]) == 10      # LEN 6: 4 data + SW
     assert b.on_block(b"\xff\x10") == [(b"\xff\x10", "PPS-RSP")]     # PPS echo (ISO 7816-3 9)
-    assert b.on_block(bytes.fromhex("00 00 03 90 00 00")) == []      # LEN/LRC mismatch: dropped
     dup = b.on_block(t1.block(t1.i_pcb(1, False, 0), card.GET_DATA_CPLC))
     assert dup[0][0] == cplc[0][0]                                    # #101: duplicate final block -> cached replay
     assert b.on_block(t1.block(t1.i_pcb(0, True, 0), b"\x01\x02")) == [(t1.block(t1.r_pcb(1, 0)), "T1 ctrl")]
+
+
+def test_card_brain_never_goes_silent_on_a_damaged_block():
+    """The failing bench run (2026-12-04): the rig's SELECT reached the card
+    with one 0x00 of three missing. Silence stalled the firmware for the
+    rest of the attach; the endpoint's own answer is R(EDC error), after
+    which the host's retransmission is answered normally."""
+    b = card.CardBrain()
+    b.on_pin(card.PIN_RST, 0)
+    b.on_pin(card.PIN_PWR, 0)
+    b.on_pin(card.PIN_RST, 1)
+    truncated = bytes.fromhex("00 00 0C 00 A4 04 00 07 A0 00 00 03 10 10 08")   # card.log of the run
+    assert len(truncated) == 15 and len(RIG_SELECT_BLOCK) == 16
+    assert b.on_block(truncated) == [(R_EDC, "T1 ctrl")]
+    assert b.on_block(bytes.fromhex("00 00 03 90 00 00")) == [(R_EDC, "T1 ctrl")]   # LEN/LRC mismatch
+    assert b.on_block(b"\x00\x01") == [(R_EDC, "T1 ctrl")]                          # not even a header
+    assert b.ep.host_ns == 0 and b.ep.ns == 0                           # a bad block changes nothing
+    assert b.on_block(RIG_SELECT_BLOCK) == [(PROBE_SELECT_ANSWER, "T1 I-block")]
+    b.on_pin(card.PIN_RST, 0)                                           # powered down: silent again
+    assert b.on_block(RIG_SELECT_BLOCK) == []
 
 
 def test_reader_blocks_frame_on_the_silence_gap():
@@ -516,6 +578,10 @@ def test_card_loop_answers_from_the_renode_log(tmp_path):
         with open(out, "a", encoding="utf-8") as fh:
             fh.writelines("[00:31:24.9841] [INFO] " + l + "\n" for l in lines)
 
+    def hook_lines(block: bytes) -> list[str]:
+        """The collapse-proof hook's output for a firmware block (card-hooks.resc.tmpl)."""
+        return [l for b in block for l in (f"usart2: CARDUART TX 0x{b:02X}", "usart2: CARDUART SEP")]
+
     def expect(want: bytes):
         deadline = time.monotonic() + 5
         while bytes(want) not in bytes(got) and time.monotonic() < deadline:
@@ -527,17 +593,23 @@ def test_card_loop_answers_from_the_renode_log(tmp_path):
 
     while "CARD READY" not in log.read_text() and time.monotonic() < deadline_ready:
         time.sleep(0.02)
-    feed(["gpioPortG.cardpins: CARDPIN 1 = 0", "gpioPortG.cardpins: CARDPIN 0 = 0"])
+    feed(["gpioPortG.cardpins: CARDPIN 1 = 0 #1", "gpioPortG.cardpins: CARDPIN 0 = 0 #2"])
     time.sleep(0.1)                               # VCC on with RST low: no ATR yet
     assert got == b""
-    feed(["gpioPortG.cardpins: CARDPIN 1 = 1"])
+    feed(["gpioPortG.cardpins: CARDPIN 1 = 1 #3"])
     expect(commands(card.ATR))                    # RST released -> the ATR, one monitor command per byte
     got.clear()
-    feed([f"usart2: CARDUART TX 0x{b:02X}" for b in PROBE_IFS_REQUEST])
+    feed(hook_lines(PROBE_IFS_REQUEST))
     expect(commands(PROBE_IFS_RESPONSE))          # the firmware's own S(IFS request)
     got.clear()
-    feed([f"usart2: CARDUART TX 0x{b:02X}" for b in PROBE_SELECT_BLOCK])
+    feed(hook_lines(RIG_SELECT_BLOCK))            # three 0x00 in a row: every byte arrives
     expect(commands(PROBE_SELECT_ANSWER))         # a T=1 I-block -> 9000 in an I-block
+    got.clear()
+    feed(AGGREGATED_SELECT_LINES.splitlines())        # the 2026-12-04 run's real (aggregated) log:
+    expect(commands(PROBE_SELECT_ANSWER))            #  rebuilt into the complete block (replayed answer)
+    got.clear()
+    feed(hook_lines(bytes.fromhex("00 00 03 90 00 00")))   # a damaged block: never silence,
+    expect(commands(bytes.fromhex("00 91 00 91")))         # R(N(R)=1, EDC error)
     conn.close()
     srv.close()                                   # Renode gone: the card ends by itself
     worker.join(5)
@@ -625,13 +697,15 @@ def test_real_f469_firmware_enumerates_with_the_production_libccid():
 # --------------------------------------------- the gated rig, card mode
 def own_pcsc_client(reader_name: str, budget_s: float = 120.0) -> list[tuple[str, str, int, str]]:
     """This test's OWN client - pyscard's high-level API, independent of the
-    runner's low-level one. One row per call: (call, PASS/FAIL, ms, raw
-    result). Robust to the host's own card detectors, which connect to every new
-    reader: the connect is retried while the card is not ready or another
-    client holds it, and a transmit is retried once after a reconnect (the
-    card reset or powered down underneath the handle). Both APDUs are
-    idempotent reads (AGENTS.md card-handling table)."""
-    from smartcard import Exceptions  # noqa: PLC0415 - hardware import, gated test only
+    runner's low-level one. One row per call: (call, PASS/FAIL/NOTE, ms,
+    raw result); NOTE is evidence without a verdict. Robust to the host's own card detectors, which connect to every
+    new reader and probe the card: the connect is retried while the card is
+    not ready or another client holds the reader; the ATR and both APDUs run
+    inside ONE pcsc-lite transaction (so no foreign reset lands between them,
+    bounded wait while another client holds it); a transmit that fails because
+    the card was reset underneath the handle is retried after a reconnect.
+    Both APDUs are idempotent reads (AGENTS.md card-handling table)."""
+    from smartcard import Exceptions, scard  # noqa: PLC0415 - hardware import, gated test only
     from smartcard.CardConnection import CardConnection  # noqa: PLC0415
     from smartcard.System import readers  # noqa: PLC0415
     from smartcard.scard import SCARD_LEAVE_CARD, SCARD_RESET_CARD, SCARD_SHARE_SHARED  # noqa: PLC0415
@@ -641,6 +715,8 @@ def own_pcsc_client(reader_name: str, budget_s: float = 120.0) -> list[tuple[str
     rows: list[tuple[str, str, int, str]] = []
     deadline = time.monotonic() + budget_s
     protos = CardConnection.T0_protocol | CardConnection.T1_protocol     # pyscard's API: an int mask
+    conn = None
+    held = False
 
     def row(call: str, good: bool, raw, t0: float) -> None:
         rows.append((call, "PASS" if good else "FAIL", round((time.monotonic() - t0) * 1000), str(raw)))
@@ -651,7 +727,35 @@ def own_pcsc_client(reader_name: str, budget_s: float = 120.0) -> list[tuple[str
     def why(e: Exception) -> str:
         return f"{type(e).__name__}: {e}"
 
-    conn = None
+    def hold(seconds: float) -> bool:
+        """SCardBeginTransaction, retried while another client holds it
+        (pcscd answers SHARING_VIOLATION after a 100 ms nap)."""
+        nonlocal held
+        until = min(deadline, time.monotonic() + seconds)
+        tries = 0
+        first = time.monotonic()
+        while True:
+            t0 = time.monotonic()
+            rv, _ = rig.unwrap(scard.SCardBeginTransaction(low.hcard))
+            tries += 1
+            if rv == 0:
+                held = True
+                row("beginTransaction" + (f" (try {tries})" if tries > 1 else ""), True,
+                    f"waited {(time.monotonic() - first) * 1000:.0f} ms", t0)
+                return True
+            if rv not in rig.CONNECT_RETRY or time.monotonic() > until:
+                row("beginTransaction", False, f"rv=0x{rv & 0xFFFFFFFF:08X} after {tries} tries", t0)
+                return False
+            time.sleep(0.1)
+
+    def release() -> None:
+        nonlocal held
+        if held:
+            held = False
+            t0 = time.monotonic()
+            rv, _ = rig.unwrap(scard.SCardEndTransaction(low.hcard, SCARD_LEAVE_CARD))
+            row("endTransaction(LEAVE_CARD)", rv == 0, f"rv=0x{rv & 0xFFFFFFFF:08X}", t0)
+
     try:
         t0 = time.monotonic()
         names = [str(r) for r in readers()]
@@ -659,6 +763,9 @@ def own_pcsc_client(reader_name: str, budget_s: float = 120.0) -> list[tuple[str
         if reader_name not in names:
             return rows
         conn = readers()[names.index(reader_name)].createConnection()
+        # pyscard's factory returns a CardConnectionDecorator; the PC/SC
+        # handle lives on the wrapped PCSCCardConnection.
+        low = getattr(conn, "component", conn)
         tries = []
         while True:
             t0 = time.monotonic()
@@ -675,37 +782,52 @@ def own_pcsc_client(reader_name: str, budget_s: float = 120.0) -> list[tuple[str
                     row("connect(shared, T0|T1)", False, "; ".join(tries), t0)
                     return rows
                 time.sleep(0.5)
-        t0 = time.monotonic()
-        try:
-            atr = bytes(conn.getATR())
-            row("getATR()", atr == card.ATR, f"{hexs(atr)} (the card's ATR is {hexs(card.ATR)})", t0)
-        except Exceptions.SmartcardException as e:
-            row("getATR()", False, why(e), t0)
-        for name, apdu, want in (("SELECT AID", card.SELECT_AID, card.SW_OK),
-                                 ("GET DATA CPLC", card.GET_DATA_CPLC, card.CPLC_DATA + card.SW_OK)):
-            for attempt in range(1, 4):
-                t0 = time.monotonic()
-                try:
-                    data, sw1, sw2 = conn.transmit(list(apdu))
-                except Exceptions.SmartcardException as e:
-                    row(f"transmit({name}) {hexs(apdu)}", False, why(e), t0)
-                    if attempt == 3 or time.monotonic() > deadline:
-                        break
+        steps = (("SELECT AID", card.SELECT_AID, card.SW_OK),
+                 ("GET DATA CPLC", card.GET_DATA_CPLC, card.CPLC_DATA + card.SW_OK))
+        attempt = 1
+        while True:
+            if not hold(rig.CARD_SESSION_BUDGET_S):
+                return rows
+            retry = False
+            try:
+                if attempt == 1:
                     t0 = time.monotonic()
                     try:
-                        conn.reconnect(protocol=protos, mode=SCARD_SHARE_SHARED,
-                                       disposition=SCARD_RESET_CARD)
-                        row(f"reconnect(RESET) -> retry {attempt + 1}", True,
-                            f"getProtocol()={conn.getProtocol()}", t0)
-                    except Exceptions.SmartcardException as e2:
-                        row(f"reconnect(RESET) -> retry {attempt + 1}", False, why(e2), t0)
-                    continue
-                resp = bytes(data) + bytes([sw1, sw2])
-                row(f"transmit({name}) {hexs(apdu)}", resp == want,
-                    f"{hexs(resp)} (SW {hexs(resp[-2:])}; want {hexs(want)})", t0)
+                        atr = bytes(conn.getATR())
+                        row("getATR()", atr == card.ATR,
+                            f"{hexs(atr)} (the card's ATR is {hexs(card.ATR)})", t0)
+                    except Exceptions.SmartcardException as e:
+                        row("getATR()", False, why(e), t0)
+                for name, apdu, want in steps:
+                    t0 = time.monotonic()
+                    try:
+                        data, sw1, sw2 = conn.transmit(list(apdu))
+                    except Exceptions.SmartcardException as e:
+                        row(f"transmit({name}) {hexs(apdu)}", False, why(e) + f" (try {attempt})", t0)
+                        retry = True
+                        break
+                    resp = bytes(data) + bytes([sw1, sw2])
+                    row(f"transmit({name}) {hexs(apdu)}", resp == want,
+                        f"{hexs(resp)} (SW {hexs(resp[-2:])}; want {hexs(want)})", t0)
+            finally:
+                release()
+            if not retry or attempt == rig.TRANSMIT_TRIES or time.monotonic() > deadline:
                 break
+            t0 = time.monotonic()
+            try:
+                conn.reconnect(protocol=protos, mode=SCARD_SHARE_SHARED, disposition=SCARD_RESET_CARD)
+                for i in range(len(rows) - 1, -1, -1):     # the transmit that just failed
+                    if rows[i][0].startswith("transmit("):
+                        if rows[i][1] == "FAIL":            # recovered: keep the evidence, drop the verdict
+                            rows[i] = ("recovered " + rows[i][0], "NOTE", rows[i][2], rows[i][3])
+                        break
+                row(f"reconnect(RESET) -> try {attempt + 1}", True, f"getProtocol()={conn.getProtocol()}", t0)
+            except Exceptions.SmartcardException as e:
+                row(f"reconnect(RESET) -> try {attempt + 1}", False, why(e), t0)
+            attempt += 1
     finally:
         if conn is not None:
+            release()
             t0 = time.monotonic()
             try:
                 conn.disconnect()
@@ -745,7 +867,8 @@ def test_card_present_atr_and_apdu_through_pcscd():
     print("\nown pyscard client (high-level API):")
     for row in own:
         print("%-34s %-4s %6d ms  %s" % row)
-    assert [row for row in own if row[1] != "PASS"] == [], own
+    assert [row for row in own if row[1] == "FAIL"] == [], own
+    assert sum(row[0] == f"transmit(GET DATA CPLC) {card.GET_DATA_CPLC.hex().upper()}" for row in own) == 1, own
     calls = [row[0] for row in own]
     assert calls[0] == "System.readers()" and calls[1].startswith("connect("), calls
     assert "getATR()" in calls and calls[-1] == "disconnect(LEAVE_CARD)", calls

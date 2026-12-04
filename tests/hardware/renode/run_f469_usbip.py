@@ -147,13 +147,17 @@ CM_IOCTL_GET_FEATURE_REQUEST = 3400
 VENDOR_IFD_EXCHANGE = 1
 # reference/pcsc-lite/src/PCSC/pcsclite.h.in:
 #   :131 SCARD_E_NO_SMARTCARD 0x8010000C, :129 SCARD_E_SHARING_VIOLATION 0x8010000B
-#   :153 SCARD_E_READER_UNAVAILABLE 0x80100017, :151 SCARD_E_NOT_TRANSACTED 0x80100016
-#   :204 SCARD_E_COMM_DATA_LOST 0x8010002F, :217 SCARD_W_RESET_CARD 0x80100068
-#   :219 SCARD_W_REMOVED_CARD 0x80100069
+#   :139 SCARD_E_PROTO_MISMATCH 0x8010000F, :153 SCARD_E_READER_UNAVAILABLE 0x80100017
+#   :151 SCARD_E_NOT_TRANSACTED 0x80100016, :204 SCARD_E_COMM_DATA_LOST 0x8010002F
+#   :217 SCARD_W_RESET_CARD 0x80100068, :219 SCARD_W_REMOVED_CARD 0x80100069
 #   :243 SCARD_PROTOCOL_T1 0x0002, :250 SCARD_SHARE_SHARED 0x0002
 #   :253 SCARD_LEAVE_CARD 0x0000, :254 SCARD_RESET_CARD 0x0001
+#   :54 PCSCLITE_LOCK_POLL_RATE 100000 us (pcscd.h.in): a SCardBeginTransaction
+#   against a lock another client holds answers SHARING_VIOLATION only after
+#   that nap (readerfactory.c RFLockSharing) - so a bounded retry loop works.
 SCARD_E_NO_SMARTCARD = 0x8010000C
 SCARD_E_SHARING_VIOLATION = 0x8010000B
+SCARD_E_PROTO_MISMATCH = 0x8010000F
 SCARD_E_READER_UNAVAILABLE = 0x80100017
 SCARD_E_NOT_TRANSACTED = 0x80100016
 SCARD_E_COMM_DATA_LOST = 0x8010002F
@@ -164,15 +168,23 @@ SCARD_SHARE_SHARED = 0x0002
 SCARD_LEAVE_CARD = 0x0000
 SCARD_RESET_CARD = 0x0001
 # A connect is retried while one of these comes back: pcscd is still
-# power-cycling the card, or another client (the host's card detectors)
-# holds it for a moment.
+# power-cycling the card, another client (the host's card detectors probe
+# every new card) holds the reader for a moment, or the protocol was reset.
 CONNECT_RETRY = (SCARD_E_NO_SMARTCARD, SCARD_E_READER_UNAVAILABLE, SCARD_E_SHARING_VIOLATION,
-                 SCARD_W_REMOVED_CARD)
-# A transmit that fails this way is retried once after a reconnect (the card
-# was reset or powered down underneath the handle - pcscd's idle power-off,
+                 SCARD_W_REMOVED_CARD, SCARD_E_PROTO_MISMATCH)
+# A transmit that fails this way is retried after a reconnect (the card was
+# reset or powered down underneath the handle - pcscd's idle power-off,
 # another client's reset).
 TRANSMIT_RETRY = (SCARD_W_RESET_CARD, SCARD_W_REMOVED_CARD, SCARD_E_NOT_TRANSACTED,
                   SCARD_E_READER_UNAVAILABLE, SCARD_E_COMM_DATA_LOST, SCARD_E_NO_SMARTCARD)
+# How long the connect (and the transaction wait) may keep retrying while the
+# host's own card detectors are busy with the freshly inserted card.
+CARD_SESSION_BUDGET_S = 90.0
+# ... unless every connect keeps answering SCARD_E_READER_UNAVAILABLE for this
+# long: pcscd sets a reader SCARD_UNKNOWN when its event thread gets an error
+# from a presence poll (eventhandler.c EHStatusHandlerThread) and that thread
+# then exits, so the reader cannot come back before it is re-attached.
+DEAD_READER_AFTER_S = 10.0
 # crates/ccid-core/src/diagnostics.rs:48 SERIALIZED_SIZE = 28 (7 fields x 4 bytes, LE)
 DIAGNOSTICS_SIZE = 28
 
@@ -711,34 +723,71 @@ def pcsc_status_fields(rest) -> tuple:
 TRANSMIT_TRIES = 3
 
 
-def pcsc_card_session(reader: str, budget_s: float = 120.0) -> tuple[list[str], bool]:
+def pcsc_card_session(reader: str, budget_s: float = CARD_SESSION_BUDGET_S) -> tuple[list[str], bool]:
     """The rig's own pyscard client for card mode -> (evidence rows, ok):
     shared connect -> protocol T=1; the ATR equals the card's ATR; SELECT by
     AID -> 9000; GET DATA CPLC -> the card's fixed bytes + 9000.
 
-    Robust to the host's own card detectors (they poke every new reader): a
-    connect is retried while pcscd is busy with the card or another client
-    holds it for a moment (CONNECT_RETRY), and a transmit that fails because
-    the card was reset or powered down underneath the handle is retried
-    after a reconnect (TRANSMIT_RETRY). Both APDUs are idempotent reads."""
+    Robust to the host's own card detectors (they connect to every new
+    reader and probe the card): the connect is retried for `budget_s`
+    while pcscd is busy with the card or another client holds the reader
+    (CONNECT_RETRY); the ATR and both APDUs then run inside ONE pcsc-lite
+    transaction (SCardBeginTransaction, bounded retries while another
+    client holds it), so no foreign reset can land between the two APDUs;
+    a transmit that fails because the card was reset or powered down
+    underneath the handle is retried after a reconnect (TRANSMIT_RETRY).
+    Both APDUs are idempotent reads."""
     s = pcsc()
     card = card_module()
     rows: list[str] = []
-    ok = True
     deadline = time.monotonic() + budget_s
 
     def note(good: bool, line: str) -> None:
-        nonlocal ok
         rows.append(("PASS " if good else "FAIL ") + line)
-        ok = ok and good
 
     rv, rest = unwrap(s.SCardEstablishContext(s.SCARD_SCOPE_USER))
     if rv != 0:
         raise RigError(f"SCardEstablishContext failed: 0x{rv & 0xFFFFFFFF:08X}")
     ctx = rest[0]
     handle = None
+    locked = False
+
+    def lock() -> str:
+        """SCardBeginTransaction, retried while another client holds it.
+        'ok' | 'reset' (the card was reset since our connect: reconnect) | 'fail'."""
+        nonlocal locked
+        tries = []
+        while True:
+            t0 = time.monotonic()
+            rv, _ = unwrap(s.SCardBeginTransaction(handle))
+            tries.append(f"0x{rv & 0xFFFFFFFF:08X} ({(time.monotonic() - t0) * 1000:.0f} ms)")
+            if rv == 0:
+                locked = True
+                if len(tries) > 1:
+                    rows.append(f"NOTE SCardBeginTransaction waited for another client's transaction: "
+                                f"{' '.join(tries)}")
+                return "ok"
+            if rv == SCARD_W_RESET_CARD:
+                rows.append("NOTE the card was reset since the connect: SCardReconnect(RESET), then again")
+                return "reset"
+            if rv not in CONNECT_RETRY:
+                note(False, "SCardBeginTransaction -> tries " + " ".join(tries))
+                return "fail"
+            if time.monotonic() > deadline:
+                note(False, "SCardBeginTransaction -> another client kept the transaction for "
+                            f"{budget_s:.0f}s: {' '.join(tries[-3:])} (of {len(tries)})")
+                return "fail"
+            time.sleep(0.1)
+
+    def unlock() -> None:
+        nonlocal locked
+        if locked:
+            locked = False
+            s.SCardEndTransaction(handle, s.SCARD_LEAVE_CARD)
+
     try:
         tries = []
+        unavailable_since = None
         while True:
             t0 = time.monotonic()
             rv, rest = unwrap(s.SCardConnect(ctx, reader, s.SCARD_SHARE_SHARED,
@@ -746,8 +795,17 @@ def pcsc_card_session(reader: str, budget_s: float = 120.0) -> tuple[list[str], 
             tries.append(f"0x{rv & 0xFFFFFFFF:08X} ({(time.monotonic() - t0) * 1000:.0f} ms)")
             if rv == 0:
                 break
-            if rv not in CONNECT_RETRY or time.monotonic() > deadline:
-                note(False, "SCardConnect(shared, T0|T1) -> tries " + " ".join(tries))
+            unavailable_since = (unavailable_since or time.monotonic()) if rv == SCARD_E_READER_UNAVAILABLE else None
+            dead = unavailable_since is not None and time.monotonic() - unavailable_since >= DEAD_READER_AFTER_S
+            if rv not in CONNECT_RETRY or time.monotonic() > deadline or dead:
+                note(False, f"SCardConnect(shared, T0|T1) -> {len(tries)} tries in "
+                            f"{time.monotonic() - (deadline - budget_s):.1f}s: " + " ".join(tries[-6:]))
+                if dead:
+                    rows.append(f"NOTE every try answered SCARD_E_READER_UNAVAILABLE for {DEAD_READER_AFTER_S:.0f}s: "
+                                "pcscd's event thread gave up on this reader (EHStatusHandlerThread 'Error "
+                                "communicating to' -> SCARD_UNKNOWN) and it stays so until the reader is "
+                                "re-attached - a card exchange did not answer within libccid's read timeout; "
+                                "see the card log.")
                 return rows, False
             time.sleep(0.5)
         handle, protocol = rest[0], rest[1]
@@ -755,45 +813,63 @@ def pcsc_card_session(reader: str, budget_s: float = 120.0) -> tuple[list[str], 
              f"SCardConnect(shared, T0|T1) -> rv=0x{rv & 0xFFFFFFFF:08X} active protocol={protocol} "
              f"({'T=1' if protocol == SCARD_PROTOCOL_T1 else 'NOT T=1'}); tries {' '.join(tries)}")
 
-        t0 = time.monotonic()
-        rv, rest = unwrap(s.SCardStatus(handle))
-        state, _, atr = pcsc_status_fields(rest) if rv == 0 else (0, 0, b"")
-        note(rv == 0 and atr == card.ATR,
-             f"SCardStatus -> rv=0x{rv & 0xFFFFFFFF:08X} state=0x{state:X} "
-             f"ATR={hexs(atr)} ({len(atr)} bytes; the card's ATR is {hexs(card.ATR)}) "
-             f"{(time.monotonic() - t0) * 1000:.0f} ms")
-        rv, rest = unwrap(s.SCardGetAttrib(handle, s.SCARD_ATTR_ATR_STRING))
-        note(rv == 0 and bytes(rest[0] or []) == card.ATR,
-             f"SCardGetAttrib(SCARD_ATTR_ATR_STRING) -> rv=0x{rv & 0xFFFFFFFF:08X} "
-             f"ATR={hexs(bytes(rest[0] or []) if rest else b'')}")
-
-        for name, apdu, want in (("SELECT AID", card.SELECT_AID, card.SW_OK),
-                                 ("GET DATA CPLC", card.GET_DATA_CPLC, card.CPLC_DATA + card.SW_OK)):
-            for attempt in range(1, TRANSMIT_TRIES + 1):
-                t0 = time.monotonic()
-                rv, rest = unwrap(s.SCardTransmit(handle, s.SCARD_PCI_T1, list(apdu)))
-                resp = bytes(rest[0] if rest and rest[0] is not None else [])
-                ms = (time.monotonic() - t0) * 1000
-                if rv == 0:
-                    note(resp == want,
-                         f"SCardTransmit({name} {hexs(apdu)}) -> rv=0x{rv & 0xFFFFFFFF:08X} {ms:.0f} ms "
-                         f"response={hexs(resp)} (SW {hexs(resp[-2:])}); want {hexs(want)}")
-                    break
-                if rv not in TRANSMIT_RETRY or attempt == TRANSMIT_TRIES or time.monotonic() > deadline:
-                    note(False, f"SCardTransmit({name} {hexs(apdu)}) -> rv=0x{rv & 0xFFFFFFFF:08X} "
-                                f"{ms:.0f} ms response={hexs(resp)} (try {attempt})")
-                    break
-                rv2, rest2 = unwrap(s.SCardReconnect(handle, s.SCARD_SHARE_SHARED,
-                                                     s.SCARD_PROTOCOL_T0 | s.SCARD_PROTOCOL_T1,
-                                                     s.SCARD_RESET_CARD))
-                handle = rest2[0] if rv2 == 0 and rest2 else handle
-                rows.append(f"NOTE transmit rv=0x{rv & 0xFFFFFFFF:08X} -> SCardReconnect(RESET) "
-                            f"rv=0x{rv2 & 0xFFFFFFFF:08X}; retry {attempt + 1}")
+        steps = (("SELECT AID", card.SELECT_AID, card.SW_OK),
+                 ("GET DATA CPLC", card.GET_DATA_CPLC, card.CPLC_DATA + card.SW_OK))
+        attempt = 1
+        while True:
+            lock_state = lock()
+            if lock_state == "fail":
+                return rows, False
+            retryable = lock_state == "reset"
+            if lock_state == "ok":
+                try:
+                    if attempt == 1:
+                        t0 = time.monotonic()
+                        rv, rest = unwrap(s.SCardStatus(handle))
+                        card_state, _, atr = pcsc_status_fields(rest) if rv == 0 else (0, 0, b"")
+                        note(rv == 0 and atr == card.ATR,
+                             f"SCardStatus -> rv=0x{rv & 0xFFFFFFFF:08X} state=0x{card_state:X} "
+                             f"ATR={hexs(atr)} ({len(atr)} bytes; the card's ATR is {hexs(card.ATR)}) "
+                             f"{(time.monotonic() - t0) * 1000:.0f} ms")
+                        rv, rest = unwrap(s.SCardGetAttrib(handle, s.SCARD_ATTR_ATR_STRING))
+                        note(rv == 0 and bytes(rest[0] or []) == card.ATR,
+                             f"SCardGetAttrib(SCARD_ATTR_ATR_STRING) -> rv=0x{rv & 0xFFFFFFFF:08X} "
+                             f"ATR={hexs(bytes(rest[0] or []) if rest else b'')}")
+                    for name, apdu, want in steps:
+                        t0 = time.monotonic()
+                        rv, rest = unwrap(s.SCardTransmit(handle, s.SCARD_PCI_T1, list(apdu)))
+                        resp = bytes(rest[0] if rest and rest[0] is not None else [])
+                        ms = (time.monotonic() - t0) * 1000
+                        if rv == 0:
+                            note(resp == want,
+                                 f"SCardTransmit({name} {hexs(apdu)}) -> rv=0x{rv & 0xFFFFFFFF:08X} {ms:.0f} ms "
+                                 f"response={hexs(resp)} (SW {hexs(resp[-2:])}); want {hexs(want)}")
+                            continue
+                        note(False, f"SCardTransmit({name} {hexs(apdu)}) -> rv=0x{rv & 0xFFFFFFFF:08X} "
+                                    f"{ms:.0f} ms response={hexs(resp)} (try {attempt})")
+                        retryable = rv in TRANSMIT_RETRY
+                        break
+                finally:
+                    unlock()
+            if not retryable or attempt >= TRANSMIT_TRIES or time.monotonic() > deadline:
+                break
+            # the card was reset or powered down underneath the handle: a
+            # clean reset, then the pair again inside a fresh transaction
+            t0 = time.monotonic()
+            rv2, rest2 = unwrap(s.SCardReconnect(handle, s.SCARD_SHARE_SHARED,
+                                                 s.SCARD_PROTOCOL_T0 | s.SCARD_PROTOCOL_T1,
+                                                 s.SCARD_RESET_CARD))
+            if rv2 == 0 and rows[-1].startswith("FAIL SCardTransmit"):
+                rows[-1] = rows[-1].replace("FAIL SCardTransmit", "NOTE (transient) SCardTransmit", 1)
+            rows.append(f"NOTE SCardReconnect(RESET) rv=0x{rv2 & 0xFFFFFFFF:08X} "
+                        f"{(time.monotonic() - t0) * 1000:.0f} ms; attempt {attempt + 1} follows")
+            attempt += 1
     finally:
+        unlock()
         if handle is not None:
             s.SCardDisconnect(handle, s.SCARD_LEAVE_CARD)
         s.SCardReleaseContext(ctx)
-    return rows, ok
+    return rows, not any(r.startswith("FAIL ") for r in rows) and any(r.startswith("PASS ") for r in rows)
 
 
 @dataclass
@@ -1401,7 +1477,7 @@ class Rig:
         """Card mode: the rig's own client against the virtual card, plus the
         card side's view of the wire (card.log tail) as evidence."""
         try:
-            rows, ok = pcsc_card_session(self.reader)
+            rows, ok = pcsc_card_session(self.reader, CARD_SESSION_BUDGET_S)
         except RigError as e:
             rows, ok = [str(e)], False
         wire = self.card_log_text().strip().splitlines()
@@ -1410,7 +1486,10 @@ class Rig:
         return Check("card present: ATR + T=1 APDUs through the system pcscd", ok, "\n".join(rows))
 
     def check_features(self) -> Check:
-        s, ctx, h = self._direct()
+        try:
+            s, ctx, h = self._direct()
+        except RigError as e:       # e.g. pcscd gave up on the reader: report, do not abort the run
+            return Check("GET_FEATURE_REQUEST (PC/SC v2 part 10 table)", False, str(e))
         try:
             rv, rest = unwrap(s.SCardControl(h, s.SCARD_CTL_CODE(CM_IOCTL_GET_FEATURE_REQUEST), []))
         finally:
@@ -1442,7 +1521,10 @@ class Rig:
         return Check("GET_FEATURE_REQUEST (PC/SC v2 part 10 table)", ok, "\n".join(lines))
 
     def check_escape_d0(self) -> Check:
-        s, ctx, h = self._direct()
+        try:
+            s, ctx, h = self._direct()
+        except RigError as e:
+            return Check("Escape 0xD0 -> diagnostics struct", False, str(e))
         try:
             t0 = time.monotonic()
             rv, rest = unwrap(s.SCardControl(h, s.SCARD_CTL_CODE(VENDOR_IFD_EXCHANGE), [0xD0]))

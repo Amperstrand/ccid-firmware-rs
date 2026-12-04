@@ -68,16 +68,24 @@ host-side card, the same T=1 card role the serial lane uses:
   The probe's C# `DWT.cs` adaptation was therefore not needed.
 - **Script** (`card-hooks.resc.tmpl`, inserted into the card-less `.resc`):
   PRES (PC2) driven high (`sysbus.gpioPortC OnGPIO 2 true`), a DR-write hook on
-  USART2 that logs every firmware→card byte (`CARDUART TX 0xNN`), and
-  `CharacterReceptionDelay 2 ms` so injected bytes never burst into ORE.
+  USART2 that logs every firmware→card byte, and `CharacterReceptionDelay 2 ms`
+  so injected bytes never burst into ORE. The hook logs TWO different entries
+  per byte (`CARDUART TX 0xNN` and a `CARDUART SEP` line): Renode collapses
+  consecutive identical log entries (`collapse-repeated-log-entries`, default
+  on - the repeat is not written and the earlier line comes back with a
+  ` (N)` count). With one line per byte, `A0 00 00 00` reached the card as
+  `A0 00 00` and the block was short by one byte (bench 2026-12-04, PR
+  #640). The pin sink numbers its lines for the same reason.
 - **The card** (`iso7816_card.py`, a second process of the rig): tails
   `renode.out` for the pin levels and the firmware's bytes; ATR
   `3B 85 81 31 FE 45 80 73 C8 21 10 84` 15 ms after "VCC on + RST released"
   (ISO 7816-3 §6; the #551 bench card ATR, T=1, no TA1 so no PPS); PPS echo
   (§9); T=1 through `gempc_t1_sim.T1Endpoint` in the card role; answer table
-  SELECT by AID → `9000`, GET DATA CPLC (`80 CA 9F 7F ..`) → a fixed 8-byte
+  SELECT by AID → `9000`, GET DATA CPLC (`80 CA 9F 7F ..`) → a fixed 4-byte
   ramp + `9000`, else `6D00` (no card manager: SC-class commands cannot do
-  anything here either). Started BEFORE the attach (it must be tailing when
+  anything here either). It is never silent while powered: a block with a
+  bad LEN/LRC gets the endpoint's own R(EDC-error) answer (below). Started
+  BEFORE the attach (it must be tailing when
   pcscd's first power-up arrives), stopped by PID, and it exits by itself
   when Renode's monitor socket goes away - and only then: it idles for as
   long as the reader is unpowered (a 5 s socket timeout leaking into the
@@ -96,18 +104,50 @@ the reader only after its first power-up read the ATR (pcsc-lite
 fix is a small C# UART replacement at 0x40004400 driven by a socket — not in
 this rig.
 
+**Why the card must answer every block (the one failure this rig cannot
+afford).** The firmware waits for the card in *virtual* time
+(`smartcard.rs` `receive_byte_timeout`: ≥ 500 ms for the first byte, DWT
+cycles) and that polling loop is MMIO-heavy, so virtual time crawls: an
+unanswered block leaves the firmware deaf for the rest of the attach (145 s
+on the bench, no XfrBlock answer, no GetSlotStatus answer, no reset).
+libccid gives up after ~3.3 s per read (`T1_card_timeout` with this ATR and
+the Cherry descriptor's 4.8 MHz clock): the client's transmit fails, then
+pcscd's presence poll fails — `IFDStatusICC() Card not transacted`,
+`EHStatusHandlerThread() Error communicating to: Cherry…` — the reader is
+set `SCARD_UNKNOWN`, its event thread exits, and from then on every
+`SCardConnect` answers `SCARD_E_READER_UNAVAILABLE` (0x80100017) until the
+reader is re-attached (pcsc-lite 2.0.3 `eventhandler.c`, `readerfactory.c`
+`RFCheckReaderStatus`). Hence: every byte of every block must reach the
+card, and the card answers damaged blocks with R(EDC error) instead of
+silence. The same budget bounds the answers: the longest one (10 bytes on
+the wire: 4 data + SW + block overhead) costs ~1.1 s.
+
 What the checks prove in card mode (the three card-independent ones plus):
 reader listed with `ST2XXX-001`; the rig's own pyscard client connects
 shared and gets T=1; the ATR equals the card's; SELECT by AID → `9000`;
 GET DATA CPLC → the fixed bytes + `9000`. The gated test adds its own
 independent client (pyscard's high-level API, `getATR()`) in the same
-attached window and writes its table to `own_client.txt`. The host's own card
-detectors connect to every new reader as well (the probe's wire carried a
-`card-belpic`-style probe - SELECT AID `62 76 01 FF 00 00 00`, `B0 3C`,
-`B0 58` - from another pcscd client; `scdaemon` here runs with `disable-ccid`,
-i.e. through pcscd too). The rig never competes with them: share mode
-`shared`, and a connect or a transmit that runs into their traffic is retried.
-Nothing is ever stopped on their behalf.
+attached window and writes its table to `own_client.txt`.
+
+**The host's own card detector.** `scdaemon` (GnuPG's smartcard daemon under
+gpg-agent; `disable-ccid` here, so it goes through pcscd) picks up a reader
+that gets a card and probes it: the ISD-AID SELECT (`A0 00 00 00 03 10 10`,
+then `SCardReconnect(RESET)` when that fails) in the two failing card.log
+files of 2026-12-04 is its - named by `ss -xp` as the second pcscd client
+and by its own journal (`scdaemon[3831]: detected reader 'Cherry …'`,
+`pcsc_connect failed: sharing violation`). The 2026-12-03 probe carried a
+different, OpenSC-style `card-belpic` sequence from another pcscd client
+that was not identified. Neither shows up in every attach. The rig never
+competes with it: share mode `shared`; a connect is retried for up to 90 s
+while another client holds the reader (`0x80100017`/`0x8010000C`/
+`0x8010000B`/`0x8010000F`, except a steady `0x80100017` for 10 s, which
+means pcscd gave the reader up - see above); the ATR and both APDUs run
+inside ONE pcsc-lite transaction (`SCardBeginTransaction`, retried while
+another client holds it: pcscd answers `SCARD_E_SHARING_VIOLATION` after a
+100 ms nap), which also keeps a foreign block or reset out of that window;
+and a transmit that fails because the card was reset underneath the handle
+is redone after `SCardReconnect(RESET)` (3 attempts). Nothing is ever
+stopped on its behalf.
 
 Safety rules unchanged (below); the card process is treated exactly like
 Renode: own process group, stopped by its PID, its exit verified, and a
