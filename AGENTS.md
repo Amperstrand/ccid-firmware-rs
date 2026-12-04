@@ -1756,7 +1756,14 @@ no bench. Stock-take, research and roadmap: issue #632.
   GET_FEATURE_REQUEST, Escape 0xD0 proven; NOT the card side / slot-change
   interrupt). One command: `python3 tests/hardware/renode/run_f469_usbip.py`
   (README there; CI leg `renode-usb.yml`, workflow_dispatch only). The
-  ESP32 m5stick image under Espressif's QEMU still boots, not yet talking.
+   ESP32 m5stick image under Espressif's QEMU still boots, not yet talking.
+- **ETSI TS 102 230-1 §7.3 scenarios** (`test_t1_etsi_scenarios.py`): the free
+  proxy for the paywalled ISO 7816-3 T=1 test definitions, run through the
+  serial lane with a scripted UICC (`--t1-adversary script:<steps>`, both
+  backends). It proves the terminal (libccidtwin) reacts to each specified
+  fault as §7.3 words it, read from the `--capture` wire, and records where it
+  does not as `xfail(strict=True)` with wire bytes (plus one firmware-side
+  finding). Non-vacuity: `T1_ETSI_MUTATION_ALL=1` removes every injection.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
 
