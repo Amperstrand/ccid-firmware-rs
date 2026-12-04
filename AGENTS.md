@@ -1763,9 +1763,6 @@ no bench. Stock-take, research and roadmap: issue #632.
   slot-change interrupt. One command:
   `python3 tests/hardware/renode/run_f469_usbip.py [--card]` (README
   there; CI leg `renode-usb.yml`, workflow_dispatch only). The
-  GET_FEATURE_REQUEST, Escape 0xD0 proven; NOT the card side / slot-change
-  interrupt). One command: `python3 tests/hardware/renode/run_f469_usbip.py`
-  (README there; CI leg `renode-usb.yml`, workflow_dispatch only). The
   ESP32 m5stick image now boots AND serves CCID card-less under Espressif's
    QEMU 9.2.2 (`esp32`), enumerated by a real pcscd LANE (private instance,
    real libccidtwin): rig `tests/hardware/qemu/` (`esp32_image.sh` makes the
@@ -1773,6 +1770,15 @@ no bench. Stock-take, research and roadmap: issue #632.
    tests/hardware/host/test_qemu_esp32_lane.py`. Proven: the lane pcscd logs
    `Firmware: GemPC Twin ESP32 1.0`; `SCardConnect` →
    `SCARD_E_NO_SMARTCARD`; NOT the card side (no I2C/MFRC522 model), NOT in CI.
+- **Workflow-parse lesson (2026-12-04)**: the `runner` context is STEP-level
+  only — `${{ runner.temp }}` in a workflow- OR job-level `env:` makes GitHub
+  reject the whole file, and a file it cannot parse leaves NO failed check on
+  any PR or commit. The only traces: a job-less `push` run failing in 0 s on
+  every push carrying the file, and the registry naming it by PATH (`gh api
+  repos/<owner>/<repo>/actions/workflows`). `renode-usb.yml` sat unparsable on
+  main for 6 h (#638 moved the expression, not the bug). Oracle for any new or
+  edited workflow: push a scratch branch and list runs for its head — a
+  dispatch-only file must create none.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
 

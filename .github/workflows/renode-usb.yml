@@ -46,11 +46,6 @@ jobs:
     name: real F469 ELF over Renode USB/IP (system pcscd)
     runs-on: [self-hosted, bench]
     timeout-minutes: 20
-    # Job-level on purpose: the `runner` context does not exist in a
-    # workflow-level `env:` (GitHub: "Unrecognized named-value: 'runner'"
-    # — the dispatch failed to parse until this moved here).
-    env:
-      RENODE_RIG_WORK_ROOT: ${{ runner.temp }}/renode-runs
     steps:
       - uses: actions/checkout@v4
         with: { submodules: 'false' }
@@ -116,10 +111,16 @@ jobs:
         # distro cargo in sight it answers "cannot resolve the target dir"
         # (bench rehearsal 2026-12-03). Everything root writes lives under
         # RENODE_RIG_WORK_ROOT; no bytecode, no pytest cache.
+        #
+        # No job-level `env:` for it: the `runner` context exists ONLY at
+        # step level. In a workflow-level or job-level `env:` GitHub rejects
+        # the whole file ("Unrecognized named-value: 'runner'") — on every
+        # push, as a job-less failed run. $RUNNER_TEMP is a plain shell
+        # variable in every step, so no expression is needed.
         run: >
           sudo -n env RENODE_F469_USBIP=1 PYTHONDONTWRITEBYTECODE=1
           PATH="/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-          RENODE_RIG_WORK_ROOT="$RENODE_RIG_WORK_ROOT"
+          RENODE_RIG_WORK_ROOT="$RUNNER_TEMP/renode-runs"
           python3 -m pytest tests/hardware/renode/test_f469_renode_usbip.py
           -q -rs -s -p no:cacheprovider
           --junitxml="$RUNNER_TEMP/renode-junit.xml"
@@ -128,7 +129,7 @@ jobs:
       - name: Step summary (last run's transcript)
         if: always()
         run: |
-          latest="$(ls -1d "$RENODE_RIG_WORK_ROOT"/*/ 2>/dev/null | sort | tail -1 || true)"
+          latest="$(ls -1d "$RUNNER_TEMP/renode-runs"/*/ 2>/dev/null | sort | tail -1 || true)"
           {
             echo '## Renode USB/IP rig'
             echo '```'
@@ -157,7 +158,7 @@ jobs:
             exit 1
           fi
           echo "ok: no root-owned files in the checkout"
-          if [ -n "$RENODE_RIG_WORK_ROOT" ] && [ -d "$RENODE_RIG_WORK_ROOT" ]; then
-            sudo -n rm -rf -- "$RENODE_RIG_WORK_ROOT"
+          if [ -d "$RUNNER_TEMP/renode-runs" ]; then
+            sudo -n rm -rf -- "$RUNNER_TEMP/renode-runs"
           fi
           sudo -n rm -f "$RUNNER_TEMP/renode-pytest.log" "$RUNNER_TEMP/renode-junit.xml"
