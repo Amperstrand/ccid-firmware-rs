@@ -1333,7 +1333,7 @@ jobs:
           "$RUNNER_TEMP/actionlint" -version
       - name: Lint every workflow file (fails on what GitHub refuses to run)
         run: |
-          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -color never
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= -no-color
 
   ci-ok:
     # Required-check aggregator for branch protection: tier-gated legs skip
