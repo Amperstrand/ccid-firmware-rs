@@ -112,6 +112,19 @@ def test_seq_violation_terminates_and_recovers(tmp_path, request, backend):
     assert reacted >= 1, f"[{backend}] the host never sent an R-block or S(RESYNC): the violation did not reach the wire"
 
 
+def test_adversary_script_profile_parsing():
+    """`script:<steps>` (ETSI §7.3 scenarios) validates through the twin's
+    parser; the legacy names keep their own rules."""
+    import gempc_sim
+    import gempc_t1_sim
+    good = "script:edc*3,resync-nad,ok"
+    assert gempc_sim.normalize_adversary(good) == good
+    assert gempc_t1_sim.parse_script("edc*3,resync-nad") == ["edc", "edc", "edc", "resync-nad"]
+    for bad in ("script:", "script:bogus", "script:edc*0", "script:edc*x", "script"):
+        with pytest.raises(ValueError):
+            gempc_sim.normalize_adversary(bad)
+
+
 @pytest.mark.parametrize("profile,want", [
     ("wtx-storm", "wtx-storm"), ("wtx-storm:3", "wtx-storm:3"), ("seq-violation", "seq-violation"),
     ("chain-abort", "chain-abort"), (None, None),
