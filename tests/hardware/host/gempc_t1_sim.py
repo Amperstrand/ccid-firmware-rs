@@ -97,9 +97,17 @@ class T1Adversary:
         head = bytes([frame[0], pcb]) + frame[2:-1]
         return head + bytes([lrc(head)])
 
-    def answer(self, apdu: bytes, plain_answer: bytes) -> bytes:
+    def answer_imm(self, frame: bytes, host: bytes | None = None) -> bytes:
+        """A protocol reply the endpoint produces without touching the card
+        (chain ACK, retransmission, S-response). The three legacy profiles
+        never alter these — only T1Script does."""
+        return frame
+
+    def answer(self, apdu: bytes, plain_answer: bytes,
+               host: bytes | None = None) -> bytes:
         """One APDU exchange -> the wire bytes (possibly SEVERAL frames
-        concatenated; the host reader consumes them in sequence)."""
+        concatenated; the host reader consumes them in sequence). `host` is
+        the terminal's final I-block (unused by the legacy profiles)."""
         if self.name == "wtx-storm":
             m = self.arg or 2
             wtx = block(s_pcb(WTX, False), bytes([m])) * 3
@@ -262,3 +270,271 @@ class T1Endpoint:
 
     def _bad(self):
         return ("imm", block(r_pcb(self.host_ns, 1)))  # R(ns, parity err)
+
+
+class CcidFault:
+    """A CCID-level fault answer instead of a T=1 block: the sim answers
+    RDR_to_PC_SlotStatus with bmCommandStatus = 1 and this bError. A TPDU-level
+    reader has no block to show for a character-level failure on the UICC line;
+    it reports the failure in the CCID status (CCID Rev 1.1 §6.2.2) and the
+    terminal maps it: ccid 1.5.5 commands.c CCID_Receive, bError FDh ->
+    IFD_PARITY_ERROR -> proto-t1.c t1_xcv() returns -2 ("Parity error")."""
+
+    def __init__(self, berror: int):
+        self.berror = berror
+
+
+PARITY_FAULT = CcidFault(0xFD)  # CCID §6.2.2: parity error during exchange
+
+
+def relrc(data: bytes) -> bytes:
+    """Re-stamp the LRC: everything before it may be wrong, the EDC is not."""
+    return data + bytes([lrc(data)])
+
+
+def _host_ns(host: bytes | None) -> int:
+    """N(S) of the terminal's last I-block (0 when it sent none)."""
+    if host is not None and len(host) > 1 and host[1] & 0x80 == 0x00:
+        return (host[1] >> 6) & 1
+    return 0
+
+
+# T1Script step vocabulary. One step per card->host block exchange, consumed
+# left to right; when the script is exhausted every block passes unchanged.
+SCRIPT_STEPS = frozenset((
+    "ok",            # pass the endpoint's block unchanged
+    "edc",           # EDC error: flip the LRC, nothing else wrong
+    "nad",           # NAD != '00' (LRC re-stamped: the NAD is the only error)
+    "len",           # LEN error = 'FF' (reserved)
+    "len01",         # LEN error on an R/S block: LEN = 01 where 00 is due
+    "wrongns",       # I-block with the wrong N(S) (LRC re-stamped)
+    "rblock",        # an R-block instead of the I-block the terminal expects
+    "rblock0",       # R(N(R) = N(S) of the terminal's block): "resend" (valid)
+    "rack",          # R(N(R) = N(S) ^ 1): the chain ACK again, error-free
+    "rts",           # R(N(R) = the terminal's next N(S)): the right to send
+    "rnak",          # R(N(R) = N(S) of the terminal's block, EDC error)
+    "resync",        # S(RESYNC request) from the UICC
+    "abort",         # S(ABORT request) from the UICC
+    "sresp",         # unsolicited S(RESYNC response)
+    "sresp-ifs",     # unsolicited S(IFS response, 254)
+    "wtx",           # S(WTX request, m=2) then the endpoint's block
+    "wtx-nad", "wtx-len", "wtx-resp", "wtx-other",  # erroneous S(WTX request)
+    "parity",        # reader-level parity error (CCID bError FDh)
+    "silent",        # this one exchange gets no answer at all
+    "silent-session",  # no answer from the next block until the next IccPowerOn
+    "mute-start",    # no answer from the very first block (the S(IFS request))
+    "repeat",        # send the previous card->host block again
+    "restart",       # the UICC restarts its aborted answer chain itself
+    "rnak-nad", "rnak-wrongns", "rnak-b6", "rnak-sblock", "rnak-len", "rnak-edc",
+    "rbad-nad", "rbad-b6", "rbad-sblock", "rbad-len", "rbad-edc",
+    "resync-nad", "resync-len", "resync-req", "resync-other", "resync-edc",
+))
+
+
+def parse_script(text: str) -> list[str]:
+    """`step[*n],step,...` -> the expanded step list. Loud on anything else."""
+    steps: list[str] = []
+    for item in text.split(","):
+        name, star, count = item.partition("*")
+        if name not in SCRIPT_STEPS:
+            raise ValueError(f"unknown T=1 script step {name!r}")
+        if star:
+            if not count.isdigit() or int(count) < 1:
+                raise ValueError(f"bad repeat count in script step {item!r}")
+            steps += [name] * int(count)
+        else:
+            steps.append(name)
+    return steps
+
+
+def make_adversary(profile: str, ep: T1Endpoint) -> T1Adversary:
+    """`script:<steps>` builds a T1Script; the legacy profiles a T1Adversary."""
+    if profile.partition(":")[0] == "script":
+        return T1Script(profile.partition(":")[2], ep)
+    return T1Adversary(profile, ep)
+
+
+class T1Script(T1Adversary):
+    """ETSI TS 102 230-1 §7.3 style UICC simulator: a list of misbehaviors,
+    one per card->host block exchange, in order. `gempc_sim.py
+    --t1-adversary script:<step>[*n][,<step>...]`.
+
+    Unlike the three legacy profiles this wraps EVERY card->host block, also
+    the protocol replies the endpoint gives without touching the card (a
+    chain ACK, a retransmission, an S-response) — the ETSI procedures corrupt
+    exactly those. The steps survive an IccPowerOn (the terminal's reset is
+    the recovery the spec asks for, the script is the scenario); only
+    `silent-session` is lifted by it. Steps that need the terminal's block
+    (rblock0, rnak, rnak-*) read its N(S); `restart` re-chains the last card
+    answer with the sequence numbers CONTINUING, because the firmware's
+    endpoint has no abort-restart of its own (only S(RESYNC) resets N(S)).
+    """
+
+    name = "script"
+
+    def __init__(self, script: str, ep: T1Endpoint):
+        self.ep = ep
+        self.arg = None
+        self.steps = parse_script(script)
+        self.host_ifsd = 32        # what the terminal asked for (S(IFS request))
+        self.last_plain = b""      # the card's answer behind the last APDU
+        self.last_ns = 0           # N(S) of the last card I-block we passed
+        self.chunk = 254           # INF of the last M-block we passed
+        self.last_emitted: bytes | None = None
+        self._own_chain = b""
+        self._own_ns = 0
+        self._host_nr = 0
+        self._last_host_ns = 0     # N(S) of the terminal's last I-block
+        self._silent_session = False
+
+    def on_power_on(self, ep: T1Endpoint) -> None:
+        """A fresh card session: re-bind to the reset endpoint, lift a
+        session-scoped silence. The remaining steps stay."""
+        self.ep = ep
+        self._silent_session = False
+        self._own_chain = b""
+
+    def _observe(self, host: bytes | None) -> None:
+        if host is None or len(host) < 3:
+            return
+        if host[1] == 0xC1:                     # S(IFS request)
+            self.host_ifsd = host[3]
+        if host[1] & 0x80 == 0x00:               # I-block: N(R) piggy-back
+            self._host_nr ^= 1
+            self._last_host_ns = (host[1] >> 6) & 1
+
+    def _take(self) -> str:
+        return self.steps.pop(0) if self.steps else "ok"
+
+    def _emit(self, out):
+        if isinstance(out, (bytes, bytearray)):
+            if out[1] & 0x80 == 0x00:            # I-block
+                self.last_ns = (out[1] >> 6) & 1
+                if out[1] & 0x20:
+                    self.chunk = out[2]
+            self.last_emitted = bytes(out)
+        return out
+
+    def _own_piece(self) -> bytes:
+        chunk, self._own_chain = self._own_chain[:self.chunk], self._own_chain[self.chunk:]
+        out = block(i_pcb(self._own_ns, bool(self._own_chain), self._host_nr), chunk)
+        self._own_ns ^= 1
+        return out
+
+    def _corrupt_r(self, kind: str, pcb: int) -> bytes:
+        """An R-block carrying one of the §7.3.8/§7.3.9 errors (its N(R) kept
+        from the block it stands in for)."""
+        if kind == "nad":
+            return relrc(bytes([0x01, pcb, 0x00]))
+        if kind == "wrongns":                   # acknowledges instead of NAKs
+            return block(pcb ^ 0x10)
+        if kind == "b6":                        # b6 = 1: an S-block PCB
+            return block(pcb | 0x40)
+        if kind == "sblock":
+            return block(s_pcb(RESYNC, True))   # unsolicited S(RESYNC response)
+        if kind == "len":
+            return block(pcb, b"\x00")          # LEN = 01 where 00 is due
+        raise ValueError(f"unhandled R-block error {kind!r}")
+
+    def _apply(self, step: str, frame: bytes, host: bytes | None,
+               plain: bytes | None):
+        if step == "restart" and not self.last_plain:
+            raise ValueError("restart needs a chained card answer before it")
+        if step == "ok":
+            return frame
+        if step == "edc":
+            return frame[:-1] + bytes([frame[-1] ^ 0xFF])
+        if step == "nad":
+            return relrc(bytes([0x01]) + frame[1:-1])
+        if step == "len":
+            return bytes([frame[0], frame[1], 0xFF, frame[0] ^ frame[1] ^ 0xFF])
+        if step == "len01":
+            return block(frame[1], b"\x00")
+        if step == "wrongns":
+            return self._mutate(frame)
+        if step == "rblock":
+            return block(r_pcb(1, 0))           # asks for an I(1) nobody will send
+        if step in ("rblock0", "rnak", "rack"):
+            return block(r_pcb(_host_ns(host) ^ (step == "rack"), step == "rnak"))
+        if step == "rts":
+            return block(r_pcb(self._last_host_ns ^ 1, 0))
+        if step == "resync":
+            return block(s_pcb(RESYNC, False))
+        if step == "abort":
+            return block(s_pcb(ABORT, False))
+        if step == "sresp":
+            return block(s_pcb(RESYNC, True))
+        if step == "sresp-ifs":
+            return block(s_pcb(IFS, True), bytes([254]))
+        if step == "wtx":
+            return block(s_pcb(WTX, False), bytes([2])) + frame
+        if step.startswith("wtx-"):
+            if step == "wtx-nad":
+                return relrc(bytes([0x01, 0xC3, 0x01, 0x02]))
+            if step == "wtx-len":
+                return block(s_pcb(WTX, False), bytes([2, 0]))   # LEN != 1
+            if step == "wtx-resp":                # S(WTX response) instead of request
+                return block(s_pcb(WTX, True), bytes([2]))
+            return block(s_pcb(IFS, True), bytes([254]))         # another S-response
+        if step == "parity":
+            return PARITY_FAULT
+        if step == "silent":
+            return None
+        if step in ("silent-session", "mute-start"):
+            self._silent_session = True
+            return None
+        if step == "repeat":
+            return self.last_emitted if self.last_emitted is not None else frame
+        if step == "restart":
+            self._own_chain = self.last_plain[:MAX_RELAY]
+            self._own_ns = self.last_ns ^ 1
+            return self._own_piece()
+        if step.startswith(("rnak-", "rbad-", "resync-")):
+            kind, variant = step.split("-", 1)
+            base = {"rnak": block(r_pcb(_host_ns(host), 0)),
+                    "rbad": frame,
+                    "resync": block(s_pcb(RESYNC, True))}[kind]
+            if variant == "edc":
+                return base[:-1] + bytes([base[-1] ^ 0xFF])
+            if kind == "resync":
+                if variant == "nad":
+                    return relrc(bytes([0x01]) + base[1:-1])
+                if variant == "len":            # LEN error: 01 where 00 is due
+                    return block(base[1], b"\x00")
+                if variant == "req":            # the request instead of the response
+                    return block(s_pcb(RESYNC, False))
+                return block(s_pcb(IFS, True), bytes([254]))     # another S-response
+            return self._corrupt_r(variant, base[1])
+        raise ValueError(f"unhandled T=1 script step {step!r}")
+
+    def _one(self, step: str, frame: bytes, host: bytes | None,
+             plain: bytes | None):
+        self._observe(host)
+        if self._silent_session:
+            return None
+        if self._own_chain:
+            return self._emit(self._own_piece())
+        return self._emit(self._apply(step, frame, host, plain))
+
+    def _next(self, frame: bytes, host: bytes | None):
+        """The block to put on the wire for one card->host exchange."""
+        if host is not None and len(host) > 1 and host[1] == 0xC1 \
+                and not self._silent_session:
+            # The terminal's IFSD negotiation is its preamble, not a §7.3
+            # procedure: every procedure starts when the terminal "shall be
+            # made to initiate a command". Pass it, consume nothing — unless
+            # the scenario is "unresponsive from the very first block".
+            if self.steps and self.steps[0] == "mute-start":
+                return self._one(self._take(), frame, host, None)
+            self._observe(host)
+            return frame
+        return self._one(self._take(), frame, host, None)
+
+    def answer_imm(self, frame: bytes, host: bytes | None = None):
+        return self._next(frame, host)
+
+    def answer(self, apdu: bytes, plain_answer: bytes,
+               host: bytes | None = None):
+        self.last_plain = plain_answer
+        return self._one(self._take(), self.ep.card_response(plain_answer),
+                         host, plain_answer)

@@ -35,7 +35,11 @@ from conformance_battery import (  # noqa: E402
     MSG_ESCAPE, MSG_GET_SLOT_STATUS, MSG_ICC_POWER_OFF,
     MSG_ICC_POWER_ON, MSG_XFR_BLOCK, frame, lrc,
 )
-from gempc_t1_sim import T1Adversary, T1Endpoint, looks_like_block  # noqa: E402
+from gempc_t1_sim import (  # noqa: E402
+    CcidFault, T1Adversary, T1Endpoint, T1Script, looks_like_block,
+    make_adversary,
+)
+from gempc_t1_sim import parse_script as parse_t1_script  # noqa: E402
 from t1_rust import RustEndpoint  # noqa: E402
 
 # CCID message types per CCID_SPEC §6.1 (docs/CCID_SPEC_AUDIT.md — matches
@@ -81,6 +85,15 @@ def normalize_adversary(profile: str | None) -> str | None:
     if profile is None:
         return None
     name, _, arg = profile.partition(":")
+    if name == "script":
+        # ETSI TS 102 230-1 §7.3 scenarios (tests/hardware/host/
+        # test_t1_etsi_scenarios.py): one scripted misbehavior per
+        # card->host block. The twin's parse_script is the validator.
+        if not arg:
+            raise ValueError("T=1 adversary script is empty: "
+                             "script:<step>[*n][,<step>...]")
+        parse_t1_script(arg)
+        return profile
     if name not in ADVERSARY_PROFILES:
         raise ValueError(f"unknown T=1 adversary profile {name!r} "
                          f"(choose from {', '.join(ADVERSARY_PROFILES)})")
@@ -145,7 +158,7 @@ class GemPcSim:
         # consumers keep getting raw-APDU dispatch.
         self.t1 = (RustEndpoint(t1_endpoint) if t1_backend == "rust"
                    else T1Endpoint())
-        self.adversary = T1Adversary(adversary, self.t1) if adversary else None
+        self.adversary = make_adversary(adversary, self.t1) if adversary else None
         self.self_marked = self_marked
 
     def _card_response(self, answer: bytes) -> bytes:
@@ -161,7 +174,7 @@ class GemPcSim:
             return ICC_INACTIVE | cmd
         return ICC_ACTIVE | cmd
 
-    def _card_answer(self, payload: bytes) -> bytes:
+    def _card_answer(self, payload: bytes):
         """Answer one XfrBlock payload. #444 modelling: the RF session dies
         after the N-th real APDU has been ANSWERED — that APDU's answer goes
         out as a normal success and only then does the slot demote. T=1
@@ -169,14 +182,22 @@ class GemPcSim:
         and do not count. (A first cut counted every payload and flipped the
         state before building the frame, so the "dying" exchange itself was
         reported as ICC_MUTE — a simulator artefact that made the host fail
-        one exchange too early.)"""
+        one exchange too early.)
+
+        Returns the RDR_to_PC_DataBlock payload, a CcidFault (answer
+        RDR_to_PC_SlotStatus with that bError), or None for a UICC that
+        stays silent on this block."""
         if looks_like_block(payload):  # T=1 dialect (pcscd path)
             kind, out = self.t1.feed(payload)
             if kind == "imm":
-                return out            # protocol reply; the card was not touched
-            answer = (self.adversary.answer(out, self._plain_answer(out))
-                      if self.adversary is not None
-                      else self._card_response(self._plain_answer(out)))
+                if self.adversary is None:
+                    return out            # protocol reply; the card was not touched
+                return self.adversary.answer_imm(out, payload)
+            plain = self._plain_answer(out)
+            if self.adversary is None:
+                answer = self._card_response(plain)
+            else:
+                answer = self.adversary.answer(out, plain, payload)
         else:
             answer = self._plain_answer(payload)
         self.exchanges += 1
@@ -245,7 +266,12 @@ class GemPcSim:
             else:
                 self.t1 = T1Endpoint()  # fresh T=1 state for the new session
             if self.adversary is not None:
-                self.adversary = T1Adversary(self.adversary.name, self.t1)
+                if isinstance(self.adversary, T1Script):
+                    # A script is the scenario, not card state: it survives
+                    # the reset the spec asks the terminal to perform.
+                    self.adversary.on_power_on(self.t1)
+                else:
+                    self.adversary = T1Adversary(self.adversary.name, self.t1)
             return frame(RDR_DATABLOCK, seq, self.atr,
                          bstatus=self._status())
         if msg_type == MSG_ICC_POWER_OFF:
@@ -261,7 +287,16 @@ class GemPcSim:
                 return frame(RDR_SLOTSTATUS, seq, b"",
                              bstatus=self._status(CMD_FAILED))
             answer = self._card_answer(payload)
-            resp = frame(RDR_DATABLOCK, seq, answer, bstatus=self._status())
+            if isinstance(answer, CcidFault):
+                # The reader could not exchange a block (e.g. a character
+                # parity error on the UICC line): the failure rides the CCID
+                # status, not a T=1 block.
+                resp = frame(RDR_SLOTSTATUS, seq, b"",
+                             bstatus=self._status(CMD_FAILED), berror=answer.berror)
+            elif answer is None:
+                resp = None         # an unresponsive UICC: nothing on the wire
+            else:
+                resp = frame(RDR_DATABLOCK, seq, answer, bstatus=self._status())
             self._note_answered()   # the slot demotes only AFTER this frame
             return resp
         if msg_type in (PC_GET_PARAMETERS, PC_SET_PARAMETERS,
@@ -374,6 +409,11 @@ def serve(master_fd: int, sim: GemPcSim, once: int = 0,
                         {"event": "tx", "t": time.time(),
                          "data": resp.hex()}) + "\n")
                 os.write(master_fd, resp)
+            elif mt == MSG_XFR_BLOCK and capture is not None:
+                # Positive evidence of a deliberately silent UICC (a test
+                # must not pass just because a frame went missing).
+                capture.write(json.dumps(
+                    {"event": "mute", "t": time.time(), "data": wire.hex()}) + "\n")
             if once and sim.exchanges >= once:
                 # Drain grace: closing the pty master discards unread
                 # slave-side data (the final response lost to the close
@@ -431,7 +471,9 @@ def main(argv=None) -> int:
                     metavar="PROFILE",
                     help="T=1 misbehavior instrument (host-stack "
                          "characterization; wtx-storm[:m], seq-violation, "
-                         "chain-abort)")
+                         "chain-abort, or script:<step>[*n][,<step>...] for "
+                         "the ETSI TS 102 230-1 §7.3 scenarios — see "
+                         "gempc_t1_sim.SCRIPT_STEPS)")
     ap.add_argument("--t1", default=None, choices=["twin", "rust"],
                     help="T=1 endpoint behind the pcscd path: the Python "
                          "twin, or the firmware's own t1.rs via the "
