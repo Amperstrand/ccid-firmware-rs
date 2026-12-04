@@ -169,3 +169,76 @@ def test_adversary_chain_abort_stalls_forever():
     # every subsequent exchange replays the SAME stall frame
     ep.feed(block(r_pcb(1, 0)))
     assert adv.answer(APDU, SW9000) == first
+
+
+# --- T1Script: the ETSI TS 102 230-1 §7.3 scenario instrument -------------------
+
+def _script(steps, ep=None):
+    from gempc_t1_sim import T1Script
+    return T1Script(steps, ep if ep is not None else T1Endpoint())
+
+
+def test_script_steps_are_the_specified_bytes():
+    """Each fault step emits exactly one named error (GREAT EXPECTATION: the
+    bytes the lane tests then find on the wire; test_t1_etsi_scenarios.py)."""
+    from gempc_t1_sim import PARITY_FAULT, block
+    answer = block(i_pcb(0, False, 0), SW9000)          # 00 00 02 90 00 92: a fresh endpoint
+    host = block(i_pcb(0, False, 0), APDU)               # the terminal's I(0)
+    want = {
+        "edc": "00000290006d", "nad": "010002900093", "len": "0000ffff",
+        "wrongns": "0040029000d2", "rblock": "00900090", "rblock0": "00800080",
+        "rnak": "00810081", "sresp": "00e000e0", "resync": "00c000c0",
+        "abort": "00c200c2", "wtx-nad": "01c30102c1", "wtx-resp": "00e30102e0",
+        "wtx-other": "00e101fe1e", "rnak-b6": "00c000c0", "rnak-sblock": "00e000e0",
+        "rnak-len": "0080010081", "rnak-edc": "0080007f", "resync-len": "00e00100e1",
+        "resync-req": "00c000c0", "rts": "00900090", "rack": "00900090",
+    }
+    for step, hexed in want.items():
+        assert _script(step).answer(APDU, SW9000, host).hex() == hexed, step
+    assert _script("wtx").answer(APDU, SW9000, host) == block(0xC3, b"\x02") + answer
+    assert _script("parity").answer(APDU, SW9000, host) is PARITY_FAULT
+    assert _script("silent").answer(APDU, SW9000, host) is None
+    assert _script("ok").answer(APDU, SW9000, host) == answer
+
+
+def test_script_passes_the_ifs_preamble_and_persists_across_a_reset():
+    """The terminal's S(IFS request) is not a §7.3 procedure: it is passed
+    untouched and consumes no step. The steps survive IccPowerOn (the reset
+    is the terminal's recovery); a session-scoped silence does not."""
+    from gempc_t1_sim import block, s_pcb
+    ep = T1Endpoint()
+    sc = _script("edc,ok,silent-session", ep)
+    ifs = block(s_pcb(IFS, False), bytes([254]))
+    assert sc.answer_imm(ep.feed(ifs)[1], ifs) == block(s_pcb(IFS, True), bytes([254]))
+    assert sc.steps == ["edc", "ok", "silent-session"]
+    ep.feed(block(i_pcb(0, False, 0), APDU))
+    assert sc.answer(APDU, SW9000).hex() == "00100290007d"   # step 1: the EDC error
+    fresh = T1Endpoint()
+    sc.on_power_on(fresh)
+    assert sc.steps == ["ok", "silent-session"] and sc.ep is fresh
+    assert sc.answer_imm(fresh.feed(ifs)[1], ifs) == block(s_pcb(IFS, True), bytes([254]))
+    assert sc.steps == ["ok", "silent-session"]              # the preamble consumed nothing
+    assert sc.answer(APDU, SW9000).hex() == "000002900092"   # 'ok'
+    assert sc.answer(APDU, SW9000) is None                   # 'silent-session' ...
+    assert sc.answer(APDU, SW9000) is None                   # ... stays silent
+    sc.on_power_on(T1Endpoint())
+    assert sc.answer(APDU, SW9000) is not None               # lifted by the reset
+
+
+def test_script_restart_rechains_with_the_sequence_continuing():
+    """7.3.11 b: the UICC's restarted chain keeps counting N(S) (only
+    S(RESYNC) resets it) and is served by the script itself."""
+    from gempc_t1_sim import ABORT, block, i_pcb
+    ep = T1Endpoint()
+    ep.feed(block(i_pcb(0, False, 0), APDU))
+    sc = _script("ok,abort,restart", ep)
+    long = bytes(range(64)) + SW9000
+    first = sc.answer(APDU, long)
+    assert first[1] == i_pcb(0, True, 1) and first[2] == 32   # M-block at IFSC 32, N(R)=1
+    assert sc.answer_imm(first, b"") == block(s_pcb(ABORT, False))
+    piece = sc.answer_imm(first, b"")
+    assert piece[1] == i_pcb(1, True, 0) and piece[2:-1] == first[2:-1]   # piece 1 again, N(S)=1
+    piece2 = sc.answer_imm(piece, b"")
+    assert piece2[1] == i_pcb(0, True, 0) and piece2[3:-1] == long[32:64]
+    last = sc.answer_imm(piece2, b"")
+    assert last[1] == i_pcb(1, False, 0) and last[3:-1] == long[64:]

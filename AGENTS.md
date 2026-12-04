@@ -1770,6 +1770,13 @@ no bench. Stock-take, research and roadmap: issue #632.
    tests/hardware/host/test_qemu_esp32_lane.py`. Proven: the lane pcscd logs
    `Firmware: GemPC Twin ESP32 1.0`; `SCardConnect` →
    `SCARD_E_NO_SMARTCARD`; NOT the card side (no I2C/MFRC522 model), NOT in CI.
+- **ETSI TS 102 230-1 §7.3 scenarios** (`test_t1_etsi_scenarios.py`): the free
+  proxy for the paywalled ISO 7816-3 T=1 test definitions, run through the
+  serial lane with a scripted UICC (`--t1-adversary script:<steps>`, both
+  backends). It proves the terminal (libccidtwin) reacts to each specified
+  fault as §7.3 words it, read from the `--capture` wire, and records where it
+  does not as `xfail(strict=True)` with wire bytes (plus one firmware-side
+  finding). Non-vacuity: `T1_ETSI_MUTATION_ALL=1` removes every injection.
 - **Workflow-parse lesson (2026-12-04)**: the `runner` context is STEP-level
   only — `${{ runner.temp }}` in a workflow- OR job-level `env:` makes GitHub
   reject the whole file, and a file it cannot parse leaves NO failed check on
