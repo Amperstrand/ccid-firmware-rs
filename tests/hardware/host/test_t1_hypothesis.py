@@ -297,6 +297,9 @@ def test_real_t1_endpoint_state_machine():
     run_state_machine_as_test(T1EndpointMachine)
 
 
+EXPECTED_FAULTS = (AssertionError, TimeoutError, t1_rust.RustEndpointUnavailable)
+
+
 @pytest.mark.parametrize("fault_cls", [CorruptingEndpoint, HangingEndpoint])
 @pytest.mark.timeout(300)
 def test_machine_fails_under_injected_fault(fault_cls):
@@ -306,5 +309,35 @@ def test_machine_fails_under_injected_fault(fault_cls):
     faulty.TestCase.settings = settings(
         max_examples=150, stateful_step_count=25, deadline=None, database=None,
         suppress_health_check=list(HealthCheck))
-    with pytest.raises((AssertionError, TimeoutError, t1_rust.RustEndpointUnavailable)):
+    try:
         run_state_machine_as_test(faulty)
+    except Exception as exc:
+        leaves = _leaves(exc)
+        assert leaves and all(isinstance(l, EXPECTED_FAULTS) for l in leaves), (
+            f"the machine failed for an unexpected reason: {exc!r}")
+    else:
+        raise AssertionError(
+            f"the machine did NOT fail under {fault_cls.__name__} - it proves nothing")
+
+
+def _leaves(exc):
+    """Flatten an ExceptionGroup. With two checks tripped in one run Hypothesis
+    raises `ExceptionGroup("found 2 distinct failures", [AssertionError, ...])`
+    (Python 3.11+), which `except AssertionError` does NOT catch - the first
+    version of this self-test failed about 6 % of the runs for that reason."""
+    subs = getattr(exc, "exceptions", None)
+    if isinstance(subs, (list, tuple)) and subs:
+        return [leaf for sub in subs for leaf in _leaves(sub)]
+    return [exc]
+
+
+def test_a_group_counts_as_the_machine_failing_only_if_every_leaf_is_a_fault():
+    if sys.version_info < (3, 11):
+        pytest.skip("the builtin ExceptionGroup needs Python 3.11")
+    good = ExceptionGroup("Hypothesis found 2 distinct failures.",
+                          [AssertionError("bad LRC"), TimeoutError("hang")])
+    assert all(isinstance(l, EXPECTED_FAULTS) for l in _leaves(good))
+    mixed = ExceptionGroup("2 distinct", [AssertionError("bad LRC"), ValueError("test bug")])
+    assert not all(isinstance(l, EXPECTED_FAULTS) for l in _leaves(mixed))
+    bare = AssertionError("bare")
+    assert _leaves(bare) == [bare]
