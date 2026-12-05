@@ -1,5 +1,11 @@
 # HIL CI practices — self-hosted GitHub runners + labgrid
 
+> **Status (owner decision, 2026-12-04): no self-hosted CI.** The bench runner this
+> note planned around was removed and `hil-bench` is disabled; nothing runs
+> automatically on the bench host. Read the runner sections below as research, not as
+> a procedure to apply. Any CI on our hardware again needs manual approval AND a
+> manual trigger (`AGENTS.md`, "CI Testing Protocol").
+
 Research note (2026-10-30) for the Amperstrand bench CI (boot-smoke gate, #415/#466).
 Sources are cited inline; the "here" paragraphs map each practice onto our rig.
 
