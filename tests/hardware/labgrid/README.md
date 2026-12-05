@@ -121,8 +121,8 @@ rustup target add thumbv7em-none-eabihf   # for STM32 firmware builds
 ```
 
 `tools/hil/requirements-bench.txt` is the pinned set — it includes
-**pytest-timeout**, which the hil-bench nightly hard-depends on (per-test
-wedge protection; a bench without it loses the nightly to 240 s hangs,
+**pytest-timeout**, which the HIL suites hard-require — run by hand since 2026-12-04, the nightly is disabled — (per-test
+wedge protection; a bench without it loses the run to 240 s hangs,
 the 2026-10-14 class).
 
 ## Available test fixtures

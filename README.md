@@ -27,7 +27,7 @@ evidence-backed pages carry it:
   Every row cites its evidence (commit, date, test).
 - **[docs/STATUS.md on the `bench/status` branch](../blob/bench/status/docs/STATUS.md)** —
   the live bench wiring matrix + on-device HIL results, generated
-  nightly from real runs (issue #183). Hand edits are never made;
+  from real runs (issue #183; nightly until 2026-12-04, by hand since — bench CI is disabled). Hand edits are never made;
   when it disagrees with anything else, it wins.
 
 The issue tracker is the roadmap — priorities, known gaps, and

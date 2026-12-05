@@ -1,5 +1,11 @@
 # HIL labgrid enrollment — ccid bench OTA seats
 
+> **DISABLED (owner decision, 2026-12-04).** The bench runner does not exist any more and
+> nothing runs automatically on the bench host. Section 9 is kept as HISTORY: do not
+> re-register, restart, repair or restore a runner, and do not re-enable `hil-bench.yml`.
+> Bench tests are run by hand (`AGENTS.md`, section Device CI). Any CI on our hardware
+> must be manually approved and manually triggered.
+
 Labgrid environment for the two ESP32 DUTs of the ccid-firmware bench
 (`ai-legion`, 192.168.13.208): the **nucula** (ESP32-C3 + PN7160) and the
 **m5stick** (ESP32 + MFRC522), plus the bench's ACR1252 reference reader.
@@ -141,7 +147,7 @@ points, deliberately left as documentation only:
   address (§5) — never the serial ports, unless the flock is held and a
   recovery flash is intended (§3).
 
-## 9. GitHub Actions bench runner (`ai-legion-bench`, label `bench`)
+## 9. GitHub Actions bench runner (`ai-legion-bench`, label `bench`) — HISTORY, DO NOT USE
 
 Self-hosted runner executing the `hil-bench` nightly (`.github/workflows/
 hil-bench.yml`, issue #183). Unit template: `gh-runner-bench.service`
