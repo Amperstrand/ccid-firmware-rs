@@ -652,13 +652,17 @@ evidence comment. #398 landed with three secondary legs red because
 nobody ran them at the head; the push-to-main run caught it (as designed)
 — at the cost of a red main and two repair PRs.
 
-**What counts (2026-12-04):** anything the firmware builds against — `crates/**` —
-and `.github/workflows/**` (build dispatch), not only `firmware/**`. #642 changed
-a shared crate and was merged without the secondary tier; nothing rotted, but the
-rule had to be re-read to know it applied. On the bench host `.omo/merge_gate.py`
-enforces it: a PR touching those paths is ineligible unless it carries
-`ci-full-matrix` AND every secondary leg of the latest CI run for its head ran
-green (a skipped leg, or a stale check-run from a cancelled run, is no evidence).
+**What counts (2026-12-04):** anything the firmware builds against — `crates/**`,
+not only `firmware/**` — and the files that decide WHAT gets built:
+`.github/workflows/ci.yml`, `.github/workflows/union-matrix.yml`, `build.sh` and
+the `sdkconfig*` files. #642 changed a shared crate and was merged without the
+secondary tier; nothing rotted, but the rule had to be re-read to know it applied.
+On the bench host `.omo/merge_gate.py` enforces it: a PR touching those paths is
+ineligible unless it carries `ci-full-matrix` AND every secondary leg of the
+latest CI run for its head ran green (a skipped leg, or a stale check-run from a
+cancelled run, is no evidence). Other workflow files (for example
+`renode-usb.yml`) do not count: the secondary legs are gated on the paths filter,
+which never flags them, so they cannot run for such a PR.
 
 | Job | Tier | Purpose | Commands |
 |---|---|---|---|
