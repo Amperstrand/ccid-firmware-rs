@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate docs/STATUS.md from machine evidence (issue #183).
 
-Consumes the artifacts the hil-bench nightly workflow produces:
+Consumes the artifacts of a bench run — run by hand since 2026-12-04, when the
+hil-bench nightly was disabled (AGENTS.md, "Device CI"):
   - bench_inventory.py --json output  (what's wired/exported/acquirable)
   - pytest JUnit XML from the HIL run (what passed/skipped per suite)
 
@@ -13,7 +14,7 @@ no hand-written works/doesn't-work statements, generated only.
         --inventory inventory.json --junit hil-junit.xml \
         --commit <sha> --date <iso8601> [--out docs/STATUS.md]
 
-Exit 0 always (a status generator must not fail the workflow that
+Exit 0 always (a status generator must not fail the step that
 publishes status); malformed inputs degrade to explicit UNKNOWN rows.
 """
 
@@ -26,15 +27,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HEADER = """<!-- GENERATED FILE — do not edit by hand (issue #183).
-     Source of truth: scripts/gen_status.py fed by the hil-bench nightly
-     workflow (bench inventory JSON + HIL JUnit XML). Every claim below
+     Source of truth: scripts/gen_status.py fed by a bench run (inventory
+     JSON + HIL JUnit XML) — run by hand since 2026-12-04. Every claim below
      carries its verification stamp. Regenerate; never hand-edit. -->
 
 # Hardware & Firmware Status
 
-> Auto-generated from the bench nightly run. `PASS` = verified by test;
+> Generated from a bench run (by hand since 2026-12-04; there is no nightly).
+> `PASS` = verified by test;
 > `SKIP` = hardware absent/busy (never a code failure); `FAIL` = broken.
-> Human-readable history: the workflow run linked from the stamp.
+> Human-readable history: the run named in the stamp.
 
 """
 
@@ -75,7 +77,7 @@ def bench_section(inv: dict, stamp: str) -> str:
     checks = inv.get("checks", [])
     if not checks:
         lines.append("| check | state | detail |\n|---|---|---|\n"
-                     "| (inventory unavailable) | UNKNOWN | regenerate nightly |\n")
+                     "| (inventory unavailable) | UNKNOWN | rerun the bench inventory |\n")
     else:
         lines.append("| check | state | detail |\n|---|---|---|\n")
         for c in checks:
@@ -101,7 +103,7 @@ def hil_section(junit: dict, stamp: str) -> str:
         for cls in sorted(suites):
             t = suites[cls]
             lines.append(f"| {cls} | {t['passed']} | {t['skipped']} | {t['failed']} |\n")
-    lines.append(f"\nVerified: {stamp} — nightly HIL selection per "
+    lines.append(f"\nVerified: {stamp} — HIL selection per "
                  "`.github/workflows/hil-bench.yml` "
                  "(SKIP = place busy/hardware absent, per doctrine)\n")
     return "".join(lines)
