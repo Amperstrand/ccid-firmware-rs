@@ -522,6 +522,30 @@ CI lives in `.github/workflows/ci.yml`. Only the `specquotes` job fetches
 the reference submodules (retried — see Gotchas #1); every other job
 checks out with `submodules: false`.
 
+**CI does not run automatically on our infrastructure (owner decision, 2026-12-04).**
+There are **no self-hosted runners**: the `bench` and `legion-vm` runners were
+removed, and the workflows that needed them (`hil-bench.yml` here; `hil*.yml` in
+micronuts, nucula and cashu-nfc-matrix) are disabled. Nothing on the bench host may
+start, poll for or execute CI jobs. Any CI that ever runs on our hardware again must
+be **manually approved AND manually triggered** (`workflow_dispatch`, or a protected
+environment with required reviewers) — never `pull_request`, `pull_request_target`,
+`push` or `schedule`.
+
+- Do NOT restart, re-register, repair or "restore" a runner, and do not re-enable
+  those workflows — not to fix a red run, not to get a nightly green. The parked unit
+  files in `/etc/systemd/disabled-runners-2026-12-04/` stay parked; the runbook in
+  `tools/hil/README.md` §9 is history.
+- Anything that needs the bench is run BY HAND from a bench session — the HIL suites,
+  the Renode rig, fuzzing (commands under "Device CI" below).
+- Still automatic, on GitHub-hosted runners only (they never touch our machines):
+  PR CI once a maintainer adds `ci-run`; `CI`, `union-matrix` and `spec-quote-drift`
+  on pushes to `main`; the hosted nightlies (`fuzz-nightly`'s hosted lane,
+  `virtual-card`).
+- A job that "waits for a runner" or fails with no matching runner is the expected
+  state for anything addressed to `self-hosted`, `bench` or `legion-vm`. Remove that
+  `runs-on`; do not bring a runner back.
+
+
 ### Rust toolchain policy (2026-10-12; FLEET STANDARD 2026-10-15) — the map and the why
 
 House stance: **stable-first, early adoption by deliberate bumps,
@@ -1771,7 +1795,8 @@ no bench. Stock-take, research and roadmap: issue #632.
   done); NOT covered: T=0, chained/long blocks, ORE under bursts, the
   slot-change interrupt. One command:
   `python3 tests/hardware/renode/run_f469_usbip.py [--card]` (README
-  there; CI leg `renode-usb.yml`, workflow_dispatch only). The
+  there; its CI leg `renode-usb.yml` has had no runner since 2026-12-04 — the rig
+  runs by hand only). The
   ESP32 m5stick image now boots AND serves CCID card-less under Espressif's
    QEMU 9.2.2 (`esp32`), enumerated by a real pcscd LANE (private instance,
    real libccidtwin): rig `tests/hardware/qemu/` (`esp32_image.sh` makes the
@@ -1811,6 +1836,23 @@ no bench. Stock-take, research and roadmap: issue #632.
   `T1_HYPOTHESIS_EXAMPLES=3000 T1_HYPOTHESIS_STEPS=40`.
 
 ## Device CI: the hil-bench nightly + generated STATUS.md (2026-10-14, #183)
+
+> **DISABLED 2026-12-04 — read this section as history.** The self-hosted runner is
+> gone and `hil-bench.yml` is `disabled_manually` (see "CI Testing Protocol"). Nothing
+> runs on a schedule any more, so `docs/STATUS.md` on `bench/status` is no longer
+> generated and is stale after 2026-12-04. Run the nightly's three steps by hand:
+>
+> ```
+> python3 tests/hardware/labgrid/bench_inventory.py --json > inventory.json
+> python3 -m pytest tests/hardware/labgrid/ -v --hil \
+>   --ignore=tests/hardware/labgrid/test_gp_lifecycle_hil.py \
+>   --timeout=240 --timeout-method=signal --junitxml=hil-junit.xml
+> python3 scripts/gen_status.py --inventory inventory.json --junit hil-junit.xml --commit <rev>
+> ```
+>
+> SKIP is still not FAIL (card moved, board detached, place busy), and the GP
+> lifecycle stays excluded unless someone is watching the card. `fuzz-nightly` keeps
+> running on GitHub's runners and skips its self-hosted lane by itself.
 
 **Hardware status is GENERATED, never hand-written.** The `hil-bench`
 workflow (`.github/workflows/hil-bench.yml`) runs nightly 03:17 UTC on
