@@ -1826,6 +1826,7 @@ no bench. Stock-take, research and roadmap: issue #632.
   Its **first dispatch** (2026-12-04 08:44, `main` @ `b2191b3f4`) was green on the
   `bench` runner: 38 tests, both modes — card-less, and a virtual card (ATR, T=1,
   SELECT → `9000`, GET DATA CPLC) through the real system pcscd; cleanup verified.
+  The runner was removed afterwards that day; the rig runs by hand only.
 - Method that paid: every lane test runs on BOTH T=1 backends; a rig
   lands only with a test proven able to fail.
 - **Property-based**: `test_t1_hypothesis.py` runs a Hypothesis rule-based
