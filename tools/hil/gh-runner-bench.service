@@ -1,3 +1,8 @@
+# DISABLED - owner decision, 2026-12-04. The bench runner was removed and must stay
+# removed: do not install, enable or start this unit - not to fix a red run, not to get
+# a nightly green. Kept as the historical unit template only; see tools/hil/README.md
+# section 9. Any CI on our hardware needs the owner's manual approval AND manual
+# trigger (AGENTS.md, "CI Testing Protocol").
 [Unit]
 Description=GitHub Actions self-hosted runner — ai-legion bench (label: bench)
 Documentation=https://github.com/Amperstrand/ccid-firmware-rs/issues/183
