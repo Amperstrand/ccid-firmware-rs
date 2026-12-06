@@ -31,6 +31,7 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
 
 # No cancel-in-progress ON PURPOSE: a cancelled bench leg mid-flash is
 # exactly the wedge class esp32_flash.py exists to prevent (its CLI
@@ -206,14 +207,14 @@ jobs:
   #     the human sign-off for pcscd-affecting automation lives.
   # Until then these jobs report SKIPPED (== success) on every run.
   # ---------------------------------------------------------------------
+  # Owner decision 2026-12-04: CI on our hardware is never triggered
+  # automatically — this job queues on workflow_dispatch only. No runner
+  # carries the `bench` label; a job waiting for one is the expected state
+  # outside a run the owner started by hand.
   boot-smoke-bench:
     name: boot-smoke bench (flash+probe+restore) — INERT until enabled
     needs: [changes, boot-smoke-build]
-    if: >-
-      needs.changes.result == 'success' &&
-      needs.boot-smoke-build.result == 'success' &&
-      contains(github.event.pull_request.labels.*.name, 'boot-smoke-bench') &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, bench]
     # Owner-created protected environment (see checklist). Until the
     # environment exists this line is a no-op; the label above is the
