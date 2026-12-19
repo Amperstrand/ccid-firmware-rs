@@ -1,0 +1,38 @@
+diff --git a/virtualsmartcard/src/vpcd/vpcd.c b/virtualsmartcard/src/vpcd/vpcd.c
+--- a/virtualsmartcard/src/vpcd/vpcd.c
++++ b/virtualsmartcard/src/vpcd/vpcd.c
+@@ -95,6 +95,25 @@
+             size, MSG_WAITALL|MSG_NOSIGNAL);
+ }
+ 
++/* AMPERSTRAND FIX (#655): where the listener of a virtual reader is to be reached.
++ * Upstream binds every interface: the wifi firmware speaks vpcd over the network, and
++ * that stays the default. A reader whose card lives on the same host has no reason to
++ * be reached from the network, and the lease of a labgrid place does not stop a client
++ * on the network from taking its slot: the pcscd of that reader says so with
++ * IFDVPCD_LISTEN=loopback. "any" is the default by name. Anything else is not
++ * understood, and keeps the listener on the loopback. */
++static in_addr_t listen_on(void)
++{
++    const char *listen = getenv("IFDVPCD_LISTEN");
++
++    if (listen == NULL || *listen == '\0' || strcmp(listen, "any") == 0)
++        return INADDR_ANY;
++    if (strcmp(listen, "loopback") != 0)
++        fprintf(stderr, "libifdvpcd: IFDVPCD_LISTEN=%s is not known"
++                " (loopback or any): the listener stays on the loopback only\n", listen);
++    return INADDR_LOOPBACK;
++}
++
+ static SOCKET opensock(unsigned short port)
+ {
+     SOCKET sock;
+@@ -120,7 +139,7 @@
+     memset(&server_sockaddr, 0, sizeof server_sockaddr);
+     server_sockaddr.sin_family      = PF_INET;
+     server_sockaddr.sin_port        = htons(port);
+-    server_sockaddr.sin_addr.s_addr = htonl(INADDR_ANY);
++    server_sockaddr.sin_addr.s_addr = htonl(listen_on());
+ 
+     if (bind(sock, (struct sockaddr *) &server_sockaddr,
+                 sizeof server_sockaddr) != 0)  {
