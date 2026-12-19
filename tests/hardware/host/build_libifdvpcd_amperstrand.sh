@@ -24,6 +24,11 @@
 #         restarted afterwards (under the bench flock).
 # restore points the reader config back at the stock library.
 #
+# A fourth change, off by default (#655): as upstream has it, the listener
+# binds every interface (the wifi firmware speaks vpcd over the network). A
+# pcscd started with IFDVPCD_LISTEN=loopback keeps it on the loopback: a lane
+# instance sets that in its systemd override. libifdvpcd-listen.patch.
+#
 # VPCDSLOTS=2 matches the Ubuntu-packaged build (8 slots would rename
 # the reader set to 00 00..00 07 and churn every pinned-reader script).
 set -euo pipefail
@@ -50,10 +55,11 @@ case "$cmd" in
     git -C "$SRC" checkout --quiet "$UPSTREAM_PIN"
     git -C "$SRC" apply "$HERE/libifdvpcd-amperstrand.patch"
     git -C "$SRC" apply "$HERE/libifdvpcd-pthread-lock.patch"
+    git -C "$SRC" apply "$HERE/libifdvpcd-listen.patch"
     gcc -O2 -fPIC -shared \
       -DHAVE_DECL_MSG_NOSIGNAL=1 -DHAVE_DECL_SO_NOSIGPIPE=0 \
       -DHAVE_ARPA_INET_H=1 -DHAVE_PTHREAD=1 \
-      -DPACKAGE_VERSION='"3.3+amperstrand2"' -DVPCDSLOTS=2 \
+      -DPACKAGE_VERSION='"3.3+amperstrand3"' -DVPCDSLOTS=2 \
       -o "$OUT" \
       "$SRC/virtualsmartcard/src/vpcd/vpcd.c" \
       "$SRC/virtualsmartcard/src/vpcd/lock.c" \
@@ -62,7 +68,7 @@ case "$cmd" in
       -I"$SRC/virtualsmartcard/src/vpcd" \
       -I"$SRC/virtualsmartcard/src/ifd-vpcd" \
       -lpthread
-    echo "built: $OUT (upstream $UPSTREAM_PIN + amperstrand + pthread-lock)"
+    echo "built: $OUT (upstream $UPSTREAM_PIN + amperstrand + pthread-lock + listen)"
     ;;
   deploy)
     [ -f "$OUT" ] || { echo "run 'build' first" >&2; exit 1; }

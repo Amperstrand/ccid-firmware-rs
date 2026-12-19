@@ -47,6 +47,56 @@ cd tests/hardware/host
 would rename the reader set to `00 00..00 07` and churn every
 pinned-reader script.
 
+## Where the listener is bound (#655)
+
+As upstream has it, `opensock()` binds every interface, and
+`VPCDSLOTS=2` gives a reader two listeners: its own port, and the port
+after it (slot 1). The wifi firmware is reached over the network, so
+that stays the default.
+
+A reader whose card lives on the same host — a lane instance — has no
+reason to be reached from the network, and a labgrid lease does not
+stop a client on the network from taking the slot of a leased card.
+`libifdvpcd-listen.patch` adds one variable, read by `opensock()` for
+each listener:
+
+| `IFDVPCD_LISTEN`      | listener |
+|-----------------------|----------|
+| unset, empty, `any`   | every interface, as before |
+| `loopback`            | `127.0.0.1` only |
+| anything else         | `127.0.0.1` only, and a line on stderr saying the value is not known |
+
+A systemd instance opts in with one line in its override
+(`pcscd-lane@<lane>.service.d/`): `Environment=IFDVPCD_LISTEN=loopback`.
+An instance that sets nothing binds as before. (A variable set around
+`systemd-socket-activate` does not reach the daemon: `-E`, or a unit's
+`Environment=` line, is what does.)
+
+`test_libifdvpcd_listen.py` locks it in: a pcscd of its own per case,
+one vpcd reader on a free port pair, the address read from
+`/proc/net/tcp` — nothing connects to the vpcd port.
+
+```
+cd tests/hardware/host
+python3 -m pytest test_libifdvpcd_listen.py -v
+```
+
+Five cases in under a second where pcscd is installed; skips elsewhere.
+Bench, 2026-12-19: 5/5 as root and as an unprivileged user, and able to
+fail — against a library built by the script without the third patch,
+the two loopback cases fail and the three "any" cases pass
+(`IFDVPCD_LIB=<library>` names the one under test). On the
+`pcscd-lane@vsatochip` instance of ai-legion, with a private copy of
+the library and the override in place: `127.0.0.1:36183` and
+`127.0.0.1:36184` where the shared library gives `0.0.0.0` on both,
+and the 21 checks of that reader with its card.
+
+The library installed on ai-legion
+(`/usr/local/lib/pcsc/drivers/serial/libifdvpcd-amperstrand.so`,
+2026-10-31) does not have the option; `deploy` is what puts a build
+there. A build with the option says so:
+`strings libifdvpcd-amperstrand.so | grep IFDVPCD_LISTEN`.
+
 ## Bench result (2026-10-21)
 
 ```
