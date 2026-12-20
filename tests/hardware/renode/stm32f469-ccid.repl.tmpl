@@ -2,11 +2,16 @@
 // STM32F469I-DISCO platform for the ccid-firmware Renode rig.
 //
 // Base: Renode's platforms/cpus/stm32f4.repl (cortex-m4, flash 0x200000
-// @0x08000000, SRAM 0x40000 @0x20000000 - both match
-// firmware/ccid-firmware/memory.x; NVIC line 67 = OTG_FS). The stock file
-// maps nothing at 0x50000000 (it only carries USB tags), so the USB block
-// is the single addition: opendm40's USB.DWC2_OTG, the same shape
-// opendm40's emu/dm40.repl uses for its own DWC2 core.
+// @0x08000000, SRAM 0x40000 @0x20000000; NVIC line 67 = OTG_FS). The
+// firmware's memory.x gives the chip's full 320 KiB SRAM run (RM0386
+// 2.3.1: SRAM1+2 at 0x20000000, SRAM3 at 0x20030000; hardware-verified
+// 2026-12-20, #658), and the generic F4 maps only the first 256 KiB, so
+// the upper 64 KiB is added here: the stack (_stack_start = 0x20050000)
+// lives there, and without the block the image would fault on its first
+// push. The same block is the BSP's renode/stm32f469i-disco.repl.
+// The stock file maps nothing at 0x50000000 (it only carries USB tags),
+// so the USB block is the second addition: opendm40's USB.DWC2_OTG, the
+// same shape opendm40's emu/dm40.repl uses for its own DWC2 core.
 //
 // The model must be `include`d (dwc2-models.cs) BEFORE this file is
 // loaded, otherwise USB.DWC2_OTG is not a known type - see f469-usbip.resc.
@@ -15,6 +20,9 @@
 // the after-read hook the .resc installs.
 
 using "{{STM32F4_REPL}}"
+
+sram_upper: Memory.MappedMemory @ sysbus 0x20040000
+    size: 0x00010000
 
 usb1: USB.DWC2_OTG @ sysbus 0x50000000
     IRQ -> nvic@67

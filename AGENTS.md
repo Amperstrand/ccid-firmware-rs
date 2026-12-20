@@ -2748,11 +2748,20 @@ software via `smartcard_bitbang.rs`. The F746 card clock was raised from 1 MHz
 to 5 MHz (ISO 7816 maximum) — see `CHANGELOG.md` [0.1.1]. Hardware-verified at
 74.4 ms average round-trip on a ComSign eID T=1 card.
 
-### 8. F469 SRAM is capped at 256 KB
+### 8. F469 SRAM is the chip's full 320 KB (hardware-verified 2026-12-20)
 
-`memory.x` configures SRAM as 256 KB, not the documented 320 KB. The full 320 KB
-causes a HardFault on boot (see `CHANGELOG.md` [0.0.4]). Do not "fix" this back
-to 320 KB without hardware verification.
+`memory.x` gives the F469 its documented SRAM run: 320 KB in one run of
+addresses (RM0386 Rev 6 §2.3.1: SRAM1 160 KiB + SRAM2 32 KiB at `0x2000_0000`,
+SRAM3 128 KiB at `0x2003_0000`, through `0x2004_FFFF`; the 64 KiB of CCM at
+`0x1000_0000` are separate and unused). Until 2026-12-20 it was capped at
+256 KB because of a HardFault on boot (`CHANGELOG.md` [0.0.4]); the cap was
+lifted when a board answered (#658): `main` built with `LENGTH = 320K` boots
+and enumerates as the Cherry reader, and `st-flash read` of `0x2004FF00`
+returned live stack frames — the stack sits at `0x20050000`, in SRAM3. The
+[0.0.4] fault was not the SRAM size (the same release changed HSI→HSE).
+The Renode rig's platform (`tests/hardware/renode/stm32f469-ccid.repl.tmpl`)
+maps the upper 64 KiB for the same reason: Renode's generic STM32F4 maps
+256 KiB, and without the block a 320K image faults on its first push.
 
 ## Build Commands
 
