@@ -483,23 +483,13 @@ jobs:
           sudo apt-get install -y cmake ninja-build python3-pip python3-venv libssl-dev libffi-dev
           pip install --user pyelftools
 
-      - name: Install ldproxy
-        run: |
-          # 2026-11-13: rustup component conflicts (clippy-preview
-          # bin/cargo-clippy — inconsistent runner caches) failed this
-          # step twice in one day; a retry cleared it both times (#568).
-          for i in 1 2 3; do cargo install ldproxy && exit 0; sleep 10; done
-          exit 1
-
-      # espup's output (the esp Rust toolchain in ~/.rustup/toolchains/esp*
-      # plus ~/export-esp.sh) is NOT covered by any cache below and was
-      # re-paid on EVERY leg of EVERY run: `cargo install espup` (2m05s,
-      # m5stick leg 2026-10-14) + `espup install` (1m10s) vs a 1m02s warm
-      # build — the installs were ~50% of a warm leg. Exact key on BOTH
-      # espup pins (the -v/-c strings from the one-Rust-version policy);
-      # NO restore-keys on purpose: a cross-generation toolchain fallback
-      # is the poison class documented on the espressif cache below.
-      # Bump the v<N> generation when either pin changes.
+      - name: Install ldproxy (the toolchain made whole first)
+        # scripts/ci_install_ldproxy.sh: the channel of rust-toolchain.toml made whole by
+        # one process before cargo runs, and removed and installed again when rustup's
+        # recovery of a half-installed channel hits a component conflict — the retry alone
+        # cleared that twice (#568, #574) and stopped being enough on 2026-12-20 (#662:
+        # three retries, twice in an hour, "detected conflict" each time).
+        run: scripts/ci_install_ldproxy.sh
       - name: Cache esp Rust toolchain (espup pins)
         id: esp_toolchain_cache
         uses: actions/cache@v4
@@ -732,23 +722,13 @@ jobs:
           sudo apt-get install -y cmake ninja-build python3-pip python3-venv libssl-dev libffi-dev
           pip install --user pyelftools
 
-      - name: Install ldproxy
-        run: |
-          # 2026-11-13: rustup component conflicts (clippy-preview
-          # bin/cargo-clippy — inconsistent runner caches) failed this
-          # step twice in one day; a retry cleared it both times (#568).
-          for i in 1 2 3; do cargo install ldproxy && exit 0; sleep 10; done
-          exit 1
-
-      # espup's output (the esp Rust toolchain in ~/.rustup/toolchains/esp*
-      # plus ~/export-esp.sh) is NOT covered by any cache below and was
-      # re-paid on EVERY leg of EVERY run: `cargo install espup` (2m05s,
-      # m5stick leg 2026-10-14) + `espup install` (1m10s) vs a 1m02s warm
-      # build — the installs were ~50% of a warm leg. Exact key on BOTH
-      # espup pins (the -v/-c strings from the one-Rust-version policy);
-      # NO restore-keys on purpose: a cross-generation toolchain fallback
-      # is the poison class documented on the espressif cache below.
-      # Bump the v<N> generation when either pin changes.
+      - name: Install ldproxy (the toolchain made whole first)
+        # scripts/ci_install_ldproxy.sh: the channel of rust-toolchain.toml made whole by
+        # one process before cargo runs, and removed and installed again when rustup's
+        # recovery of a half-installed channel hits a component conflict — the retry alone
+        # cleared that twice (#568, #574) and stopped being enough on 2026-12-20 (#662:
+        # three retries, twice in an hour, "detected conflict" each time).
+        run: scripts/ci_install_ldproxy.sh
       - name: Cache esp Rust toolchain (espup pins)
         id: esp_toolchain_cache
         uses: actions/cache@v4
