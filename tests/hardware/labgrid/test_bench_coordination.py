@@ -18,6 +18,7 @@ Run: python3 -m unittest tests/hardware/labgrid/test_bench_coordination.py
 
 import fcntl
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -62,6 +63,43 @@ class BenchLockModeTests(unittest.TestCase):
                                             fcntl.LOCK_EX | fcntl.LOCK_NB)
                         finally:
                             os.close(fd)
+            finally:
+                bench.BENCH_LOCK_PATH = orig
+
+    def test_a_lock_file_made_here_is_writable_by_everyone_whatever_the_umask(self):
+        # 2026-12-20: the stock lock file was root-created 0644 (touch asks
+        # 0666, the umask gives 0644) and every other user got PermissionError
+        # on the O_RDWR open: no lock. The file this makes is 0o666.
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / "bench.lock"
+            orig = bench.BENCH_LOCK_PATH
+            bench.BENCH_LOCK_PATH = lock
+            old_umask = os.umask(0o077)
+            try:
+                with bench.bench_lock():
+                    mode = stat.S_IMODE(lock.stat().st_mode)
+            finally:
+                os.umask(old_umask)
+                bench.BENCH_LOCK_PATH = orig
+            self.assertEqual(mode, 0o666, oct(mode))
+
+    def test_a_lock_file_this_user_cannot_write_is_still_locked(self):
+        # flock(2) grants LOCK_EX on a read-only descriptor: the lock is taken.
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / "bench.lock"
+            lock.write_text("")
+            lock.chmod(0o444)
+            orig = bench.BENCH_LOCK_PATH
+            bench.BENCH_LOCK_PATH = lock
+            try:
+                with bench.bench_lock():
+                    fd = os.open(lock, os.O_RDONLY)
+                    try:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    finally:
+                        os.close(fd)
+                lock.chmod(0o644)  # so the directory can be removed
             finally:
                 bench.BENCH_LOCK_PATH = orig
 

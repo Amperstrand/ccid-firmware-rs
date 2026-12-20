@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import time
+import contextlib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -73,8 +74,21 @@ def place_holder(place: str) -> str | None:
 def bench_lock(timeout_s: float = 0.0):
     """Cross-project bench flock. Non-blocking by default: a held lock
     raises BenchLockHeld immediately (caller decides to skip or wait)."""
-    BENCH_LOCK_PATH.touch(exist_ok=True)
-    fd = os.open(BENCH_LOCK_PATH, os.O_RDWR)
+    # The file is made writable by everyone once it exists: touch() asks for
+    # 0666 and the umask gives 0644, and a lock file another user cannot open
+    # O_RDWR locks that user out of the lock itself (2026-12-20, on the BSP's
+    # wrapper; the stock tollgate_lab.acquire_bench_lock was fixed the same
+    # day — this copy is that pattern, kept for the repo's own venv).
+    if not BENCH_LOCK_PATH.exists():
+        BENCH_LOCK_PATH.touch(exist_ok=True)
+        with contextlib.suppress(OSError):
+            BENCH_LOCK_PATH.chmod(0o666)
+    try:
+        fd = os.open(BENCH_LOCK_PATH, os.O_RDWR)
+    except PermissionError:
+        # flock(2) grants LOCK_EX on a read-only descriptor: the exclusion is
+        # the same; only a holder note could not be written, and none is.
+        fd = os.open(BENCH_LOCK_PATH, os.O_RDONLY)
     deadline = time.monotonic() + timeout_s
     while True:
         try:
