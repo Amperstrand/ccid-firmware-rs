@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+### Changed — #658: the F469 uses the chip's full 320 KB of SRAM
+
+- `firmware/ccid-firmware/memory.x`: `RAM` is `320K` (RM0386 Rev 6 §2.3.1:
+  SRAM1 160 KiB + SRAM2 32 KiB at `0x2000_0000`, SRAM3 128 KiB at
+  `0x2003_0000`, one run through `0x2004_FFFF`). The cap at 256K that
+  [0.0.4] set was for a HardFault the SRAM size did not cause.
+- Hardware-verified on 2026-12-20 on an F469I-DISCO: `main` built with
+  `LENGTH = 320K` boots and enumerates as the Cherry reader
+  (`046a:003e`), and the top of SRAM3 holds its running stack
+  (`st-flash read 0x2004FF00 0x100`: return addresses in flash, stack
+  pointers, exception frames).
+- The Renode rig's platform (`tests/hardware/renode/stm32f469-ccid.repl.tmpl`)
+  maps the upper 64 KiB: Renode's generic STM32F4 maps 256 KiB, and the
+  stack now starts at `0x20050000`. The same block is the BSP's
+  `renode/stm32f469i-disco.repl`.
+
 ### Added — #633: the pcscd lane runs the firmware's real T=1 endpoint
 
 - The simulator's T=1 card side can now be the firmware's own `t1.rs`
