@@ -19,6 +19,7 @@ Run: python3 -m unittest tests/hardware/labgrid/test_bench_coordination.py
 import fcntl
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -222,3 +223,41 @@ class SelectedDutsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignedHoldTests(unittest.TestCase):
+    """Every labgrid call carries a signed LG_USERNAME (the bench's convention:
+    conwrt-bench docs/labgrid-coordination.md), and the caller's own wins. 2026-12-20:
+    the BSP's wrapper and this harness both acquired as bare user@host, which `who`
+    cannot read for who-why-how-long."""
+
+    def _captured_env(self, monkey_username=None):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["env"] = kwargs.get("env", {})
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        orig_run, orig_env = subprocess.run, dict(os.environ)
+        subprocess.run = fake_run
+        os.environ.pop("LG_USERNAME", None)
+        if monkey_username is not None:
+            os.environ["LG_USERNAME"] = monkey_username
+        try:
+            bench.lg("stm32-ccid", "acquire")
+        finally:
+            subprocess.run = orig_run
+            os.environ.clear()
+            os.environ.update(orig_env)
+        return seen["env"].get("LG_USERNAME")
+
+    def test_the_hold_is_signed_by_default(self):
+        signed = self._captured_env()
+        self.assertRegex(signed, r"^ccid-firmware-rs#.+~est=.+~.+")
+        self.assertEqual(signed, bench.IDENTITY)
+
+    def test_the_callers_own_identity_wins(self):
+        own = "ccid-firmware-rs#101~est=30m~t1-retry-probe"
+        self.assertEqual(self._captured_env(monkey_username=own), own)
+

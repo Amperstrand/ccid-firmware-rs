@@ -47,10 +47,25 @@ DUT_PLACES = ("stm32-ccid", "nucula-c3", "m5stick")
 REFERENCE_PLACES = ("ref-cardman",)
 
 
+# The identity every hold is signed with (the bench's convention, conwrt-bench
+# docs/labgrid-coordination.md "Identify and release your holds"):
+# LG_USERNAME='<project>#<issue-or-session>~est=<duration>~<short purpose>', so that
+# `labgrid-client who` answers who, why and how long — a hold signed only as bare user@host
+# answers none of the three. The caller's LG_USERNAME wins (the bench workflows set their
+# own); a signed hold is released only under the same signed name, which is why the same
+# value goes on the release.
+IDENTITY = (
+    f"ccid-firmware-rs#{os.environ.get('CCID_BENCH_ISSUE', 'hil')}"
+    f"~est={os.environ.get('CCID_BENCH_EST', '2h')}~{os.environ.get('CCID_BENCH_PURPOSE', 'hil battery')}"
+)
+
+
 def lg(place: str, *args: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env.setdefault("LG_USERNAME", IDENTITY)
     return subprocess.run(
         ["labgrid-client", "-p", place, *args],
-        capture_output=True, text=True, timeout=timeout, check=False,
+        capture_output=True, text=True, timeout=timeout, check=False, env=env,
     )
 
 
