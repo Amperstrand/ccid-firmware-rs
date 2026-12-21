@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+### Fixed — the display profile draws its idle screen at boot
+
+- `firmware/ccid-firmware/src/main.rs`: the display profile enabled its
+  layer over a framebuffer in the SDRAM and entered its main loop without
+  writing to it. The loop redraws the idle screen only when the card's
+  presence changes, and at boot it has not (`last_card_present` and
+  `card_present` are both false). Until a card came and went, the panel
+  showed whatever the SDRAM held.
+- Shown both ways on an F469I-DISCO on 2026-12-21, by the bench camera
+  (`f469-specter-film`, each from the same lit panel;
+  `docs/evidence/2026-12-21-display-idle-at-boot.jpg`): `main`'s image
+  logged `Display initialized successfully`, the FT6X06, `Entering main
+  loop` — and the panel went on showing the previous image's picture, its
+  last frame still in the SDRAM after the reset. From a cold start there
+  is no previous frame: uninitialised memory. With the fix the panel shows
+  `CCID Reader / Idle / Card: absent / USB: ready`.
+- This is the question #193's hardware comment left open — "owner eyes
+  decide if the panel renders". At boot, before this, it did not.
+
 ### Changed — #658: the F469 uses the chip's full 320 KB of SRAM
 
 - `firmware/ccid-firmware/memory.x`: `RAM` is `320K` (RM0386 Rev 6 §2.3.1:

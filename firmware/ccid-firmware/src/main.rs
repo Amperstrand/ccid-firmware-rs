@@ -914,7 +914,14 @@ fn main() -> ! {
         // This is safe because SDRAM is static memory
         let draw_target_framebuffer: &'static mut [u16] =
             unsafe { core::slice::from_raw_parts_mut(fb_ptr, lcd::FB_SIZE) };
-        let draw_target = FrameBufferDrawTarget::new(draw_target_framebuffer);
+        let mut draw_target = FrameBufferDrawTarget::new(draw_target_framebuffer);
+        // The idle screen, once, before the loop. The loop draws it only when the
+        // card's presence changes, and at boot nothing has: until a card came and
+        // went, the layer scanned the SDRAM as it found it. On the board
+        // (2026-12-21, STM32F469I-DISCO) that was the previous image's last picture,
+        // still in the SDRAM after the reset; from a cold start it is whatever the
+        // uninitialised memory holds.
+        draw_idle_screen(&mut draw_target, false, &[]);
 
         Some((draw_target, touch_ctrl, i2c))
     };
