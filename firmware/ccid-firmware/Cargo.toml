@@ -69,7 +69,7 @@ usb-device = "0.3"
 embedded-alloc = "0.5"
 
 # MCU target HALs (mutually exclusive via features)
-stm32f4xx-hal = { git = "https://github.com/Amperstrand/stm32f4xx-hal", rev = "05d999d600d457f99aeb23ff93275d2c8f998908", features = ["stm32f469", "usb_fs", "framebuffer"], optional = true }
+stm32f4xx-hal = { git = "https://github.com/Amperstrand/stm32f4xx-hal", rev = "fc4c83eeaa244883e403360c8761a23286d46c4b", features = ["stm32f469", "usb_fs", "framebuffer"], optional = true }
 stm32f7xx-hal = { version = "0.8", features = ["stm32f746", "usb_fs", "gpiok"], optional = true }
 # Rev-pinned to the immutable sha of the deleted `sdio-support` branch tip:
 # `branch = "sdio-support"` no longer exists on the fork remote, which broke

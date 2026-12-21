@@ -29,6 +29,7 @@ violation is resolved by the clean path below.
 | upstream fork | `https://github.com/Amperstrand/stm32f469i-disc` |
 | snapshot base | `fa6dc86c887da4c6a567981207ebbf69027f880a` — "fix: align HAL revision with main project (789e5e8)", the tip-era commit of the since-deleted `sdio-support` branch (2026-03-16) |
 | local realignment | HAL dep `789e5e8` → **`05d999d600d457f99aeb23ff93275d2c8f998908`** (this repo's `stm32f4xx-hal` pin) + `src/lcd.rs` adapted to that HAL's `DisplayController::new_dsi` API (HSE-frequency argument; the DISCO's fixed 8 MHz xtal) |
+| 2026-12-21 realignment | HAL dep `05d999d600d457f99aeb23ff93275d2c8f998908` → **`fc4c83eeaa244883e403360c8761a23286d46c4b`** (the fork's canonical line: its `master`, level with upstream's and carrying the DSI fixes; Amperstrand/stm32f4xx-hal `AGENTS.md`, "The fork's line"). One line of `Cargo.toml`, and the `SHA256SUMS` row for it (`95a014ebf2a3…` → `fc58919718fd…`). **Not bench-verified**: the #193 bench-proven state is with `05d999d`; this is prepared for the next bench window and merges after it |
 | vendoring artifacts | `+ .cargo-ok`, `− .gitignore` |
 | total local delta vs base | 2 files, 41 diff lines (characterized exhaustively; nothing else differs) |
 
