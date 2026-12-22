@@ -19,6 +19,58 @@
 - This is the question #193's hardware comment left open — "owner eyes
   decide if the panel renders". At boot, before this, it did not.
 
+### Fixed — the PIN pad with nobody at the panel: the tick, the touch controller, the idle screen
+
+Found on 2026-12-22 on an F469I-DISCO (`f469-specter-film`), by asking
+the PIN pad over USB with no finger at the panel. The board has no slot,
+so the card was a scratch build's; nothing of that is in these commits.
+
+- **The millisecond tick never ran.** `TICK_COUNT` is written by the
+  SysTick exception and by nothing else, and nothing started SysTick for
+  it: the bring-up used it only as a blocking delay, which stops the
+  counter and never arms its interrupt. Read from the registers as a PIN
+  entry began: CSR `0x00000000`, `get_tick_ms()` 0. SysTick is now
+  started before the main loop. With it: CSR `0x00010007`, the tick
+  counting.
+- **The PIN loop waited for a finger.** `detect_touch` (the BSP's
+  `ft6x06`, DougAnderson444/ft6x06 at `cc352f8`) loops until something
+  touches. Called as the question its documentation asks, it kept the
+  first turn of the loop forever: no timeout, no redraw, and — USB being
+  polled at the top of that loop — no answer to the host. Probed on the
+  board: "calling detect_touch", and nothing after it to the end of the
+  run; and the panel did not change again — the keypad is drawn after the
+  touch poll, and it never came. The loop now reads `td_status` and reads
+  the touch only when there is one.
+- **The keypad stayed after the entry had ended** (#669). On leaving PIN
+  mode the loop set `last_card_present` to the present state, which is
+  what keeps it from redrawing. The idle screen is drawn where the mode
+  returns.
+- **Found in review, and not shown on the board: the idle screen after the
+  entry listed no app.** The screen drawn on leaving PIN mode was given an
+  empty list of apps, where the main loop's is given what it enumerated;
+  and the return sets `last_card_present`, which keeps the loop from
+  redrawing. A card that stayed in showed no apps until it was taken out
+  and put back. The screen now has one way in, which takes its rows from
+  the enumeration state, and a card that went during the entry takes its
+  apps with it. The board's last run does not show it either way — no app
+  is listed before the request or after the entry — so this is owed to a
+  board: a card enumerated before a PIN entry, and its apps still listed
+  after it.
+- **Shown on the board** (`docs/evidence/2026-12-22-pinpad-nobody-at-the-panel.jpg`:
+  the bench camera's frames, each by its own time; three runs, four frames
+  each). With the tick started and `detect_touch` still called: no keypad,
+  ever — the panel's last change is a second after the request, and it is
+  the same 18 s later. With the touch poll fixed and the idle screen not
+  yet drawn on return: the keypad up, and still up 30 s after it came up.
+  With all three: the keypad during the entry, and the idle screen again
+  at the timeout, its outline still fading. And in the log, the loop
+  turning ten times a second; `PIN entry timeout`, `PIN entry complete:
+  Timeout` eight seconds after the entry began, to the tick.
+- **Not fixed, its own issue:** the host is still not answered. The
+  entry's answer is written — ten bytes, `tx_len` 10 after the exchange —
+  and never reaches the bulk IN endpoint. A gate in the wrapper's poll
+  did not change that on the board, and is not in these commits.
+
 ### Changed — #658: the F469 uses the chip's full 320 KB of SRAM
 
 - `firmware/ccid-firmware/memory.x`: `RAM` is `320K` (RM0386 Rev 6 §2.3.1:

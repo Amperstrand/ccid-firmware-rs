@@ -623,6 +623,19 @@ fn draw_idle_screen(
     let _ = Text::new(version, Point::new(10, 750), small_style).draw(display);
 }
 
+/// The idle screen for the card as it is now, listing the apps found on it.
+/// Every draw of it goes through here: one that passed an empty list showed a
+/// card with no apps, until the card was taken out and put back.
+#[cfg(all(feature = "display", target_arch = "arm", target_os = "none"))]
+fn draw_idle_screen_now(
+    display: &mut FrameBufferDrawTarget,
+    card_present: bool,
+    app_enum_state: &AppEnumerationState,
+) {
+    let (names, count) = app_enum_state.detected_names_rows();
+    draw_idle_screen(display, card_present, &names[..count]);
+}
+
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[entry]
 fn main() -> ! {
@@ -921,7 +934,7 @@ fn main() -> ! {
         // (2026-12-21, STM32F469I-DISCO) that was the previous image's last picture,
         // still in the SDRAM after the reset; from a cold start it is whatever the
         // uninitialised memory holds.
-        draw_idle_screen(&mut draw_target, false, &[]);
+        draw_idle_screen_now(&mut draw_target, false, &AppEnumerationState::new());
 
         Some((draw_target, touch_ctrl, i2c))
     };
@@ -929,6 +942,27 @@ fn main() -> ! {
     #[cfg(not(feature = "display"))]
     let display_state: Option<()> = None;
 
+    // The millisecond tick. SysTick's exception handler (above) increments TICK_COUNT, and nothing
+    // had started SysTick for it: the bring-up used it only as a blocking delay, which stops the
+    // counter when it is done and never arms its interrupt. On the board (2026-12-22, F469I-DISCO):
+    // CSR 0x00000000 and get_tick_ms() 0, seconds into a run — so no PIN entry could time out,
+    // and a host that had asked for one waited for an answer that never came. SysTick is started
+    // here, after the delay's last use; nothing uses it as a delay after this point.
+    #[cfg(all(feature = "display", target_arch = "arm", target_os = "none"))]
+    {
+        let mut syst = unsafe { cortex_m::peripheral::Peripherals::steal().SYST };
+        // The firmware's own clock, as its diagnostics count DWT cycles with it.
+        let hclk = ccid_firmware_rs::ccid_core::UPTIME_CLOCK_HZ;
+        syst.set_clock_source(cortex_m::peripheral::syst::SystClkSource::Core);
+        syst.set_reload(hclk / 1000 - 1); // 1 ms; the reload register takes 24 bits: any clock up to 16.7 GHz
+        syst.clear_current();
+        syst.enable_interrupt();
+        syst.enable_counter();
+        defmt::info!(
+            "SysTick started as the millisecond tick: {} cycles per tick",
+            hclk / 1000
+        );
+    }
     defmt::info!("Entering main loop");
 
     // =========================================================================
@@ -987,28 +1021,12 @@ fn main() -> ! {
                             if !card_present {
                                 app_enum_state.reset();
                             }
-                            let mut detected: [&str; 5] = ["", "", "", "", ""];
-                            let mut count = 0;
-                            for name in app_enum_state.detected_names() {
-                                if count < 5 {
-                                    detected[count] = name;
-                                    count += 1;
-                                }
-                            }
-                            draw_idle_screen(draw_target, card_present, &detected[..count]);
+                            draw_idle_screen_now(draw_target, card_present, &app_enum_state);
                             last_card_present = card_present;
                         } else if card_active && !app_enum_state.is_enumerated() {
                             app_enum_state
                                 .enumerate_if_needed(ccid_class.handler_mut(), card_active);
-                            let mut detected: [&str; 5] = ["", "", "", "", ""];
-                            let mut count = 0;
-                            for name in app_enum_state.detected_names() {
-                                if count < 5 {
-                                    detected[count] = name;
-                                    count += 1;
-                                }
-                            }
-                            draw_idle_screen(draw_target, card_present, &detected[..count]);
+                            draw_idle_screen_now(draw_target, card_present, &app_enum_state);
                         }
                     }
                 }
@@ -1022,7 +1040,11 @@ fn main() -> ! {
                     let touch_point =
                         if let Some((_, ref mut touch_ctrl, ref mut i2c)) = display_state {
                             if let Some(ref mut t) = touch_ctrl {
-                                if let Ok(num) = t.detect_touch(i2c) {
+                                // td_status, not detect_touch: that one loops until something touches the panel. A PIN pad with
+                                // nobody at it would never reach its timeout, its next redraw, or -- since USB is polled at the
+                                // top of this loop -- its host again. On the board (2026-12-22, F469I-DISCO): the first turn
+                                // entered it and never returned. The count of fingers is the register's low nibble.
+                                if let Ok(num) = t.td_status(i2c).map(|status| status & 0x0F) {
                                     if num > 0 {
                                         if let Ok(point) = t.get_touch(i2c, 1) {
                                             Some(Point::new(point.x as i32, point.y as i32))
@@ -1087,6 +1109,18 @@ fn main() -> ! {
                         }
                         mode = AppMode::Normal;
                         last_card_present = ccid_class.is_card_present();
+                        // The idle screen again. The assignment above keeps the loop from seeing a change of
+                        // the card, and so from redrawing: without this the keypad stayed up after the entry
+                        // had ended (on the board, 2026-12-22, after an entry timed out: #669).
+                        // It is the loop's own screen, the apps found on the card included; and a
+                        // card that went while the keypad was up takes its apps with it, as the
+                        // loop drops them when it sees a card go.
+                        if !last_card_present {
+                            app_enum_state.reset();
+                        }
+                        if let Some((ref mut draw_target, _, _)) = display_state {
+                            draw_idle_screen_now(draw_target, last_card_present, &app_enum_state);
+                        }
                         defmt::debug!(
                             "Returned to Normal mode, card_present={}",
                             last_card_present
@@ -1102,7 +1136,7 @@ fn main() -> ! {
                     let touch_point =
                         if let Some((_, ref mut touch_ctrl, ref mut i2c)) = display_state {
                             if let Some(ref mut t) = touch_ctrl {
-                                if let Ok(num) = t.detect_touch(i2c) {
+                                if let Ok(num) = t.td_status(i2c).map(|status| status & 0x0F) {
                                     if num > 0 {
                                         if let Ok(point) = t.get_touch(i2c, 1) {
                                             Some(Point::new(point.x as i32, point.y as i32))
@@ -1174,6 +1208,18 @@ fn main() -> ! {
                         }
                         mode = AppMode::Normal;
                         last_card_present = ccid_class.is_card_present();
+                        // The idle screen again. The assignment above keeps the loop from seeing a change of
+                        // the card, and so from redrawing: without this the keypad stayed up after the entry
+                        // had ended (on the board, 2026-12-22, after an entry timed out: #669).
+                        // It is the loop's own screen, the apps found on the card included; and a
+                        // card that went while the keypad was up takes its apps with it, as the
+                        // loop drops them when it sees a card go.
+                        if !last_card_present {
+                            app_enum_state.reset();
+                        }
+                        if let Some((ref mut draw_target, _, _)) = display_state {
+                            draw_idle_screen_now(draw_target, last_card_present, &app_enum_state);
+                        }
                         defmt::debug!(
                             "Returned to Normal mode, card_present={}",
                             last_card_present
