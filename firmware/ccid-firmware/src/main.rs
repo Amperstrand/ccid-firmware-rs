@@ -623,6 +623,19 @@ fn draw_idle_screen(
     let _ = Text::new(version, Point::new(10, 750), small_style).draw(display);
 }
 
+/// The idle screen for the card as it is now, listing the apps found on it.
+/// Every draw of it goes through here: one that passed an empty list showed a
+/// card with no apps, until the card was taken out and put back.
+#[cfg(all(feature = "display", target_arch = "arm", target_os = "none"))]
+fn draw_idle_screen_now(
+    display: &mut FrameBufferDrawTarget,
+    card_present: bool,
+    app_enum_state: &AppEnumerationState,
+) {
+    let (names, count) = app_enum_state.detected_names_rows();
+    draw_idle_screen(display, card_present, &names[..count]);
+}
+
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[entry]
 fn main() -> ! {
@@ -921,7 +934,7 @@ fn main() -> ! {
         // (2026-12-21, STM32F469I-DISCO) that was the previous image's last picture,
         // still in the SDRAM after the reset; from a cold start it is whatever the
         // uninitialised memory holds.
-        draw_idle_screen(&mut draw_target, false, &[]);
+        draw_idle_screen_now(&mut draw_target, false, &AppEnumerationState::new());
 
         Some((draw_target, touch_ctrl, i2c))
     };
@@ -1008,28 +1021,12 @@ fn main() -> ! {
                             if !card_present {
                                 app_enum_state.reset();
                             }
-                            let mut detected: [&str; 5] = ["", "", "", "", ""];
-                            let mut count = 0;
-                            for name in app_enum_state.detected_names() {
-                                if count < 5 {
-                                    detected[count] = name;
-                                    count += 1;
-                                }
-                            }
-                            draw_idle_screen(draw_target, card_present, &detected[..count]);
+                            draw_idle_screen_now(draw_target, card_present, &app_enum_state);
                             last_card_present = card_present;
                         } else if card_active && !app_enum_state.is_enumerated() {
                             app_enum_state
                                 .enumerate_if_needed(ccid_class.handler_mut(), card_active);
-                            let mut detected: [&str; 5] = ["", "", "", "", ""];
-                            let mut count = 0;
-                            for name in app_enum_state.detected_names() {
-                                if count < 5 {
-                                    detected[count] = name;
-                                    count += 1;
-                                }
-                            }
-                            draw_idle_screen(draw_target, card_present, &detected[..count]);
+                            draw_idle_screen_now(draw_target, card_present, &app_enum_state);
                         }
                     }
                 }
@@ -1115,8 +1112,14 @@ fn main() -> ! {
                         // The idle screen again. The assignment above keeps the loop from seeing a change of
                         // the card, and so from redrawing: without this the keypad stayed up after the entry
                         // had ended (on the board, 2026-12-22, after an entry timed out: #669).
+                        // It is the loop's own screen, the apps found on the card included; and a
+                        // card that went while the keypad was up takes its apps with it, as the
+                        // loop drops them when it sees a card go.
+                        if !last_card_present {
+                            app_enum_state.reset();
+                        }
                         if let Some((ref mut draw_target, _, _)) = display_state {
-                            draw_idle_screen(draw_target, last_card_present, &[]);
+                            draw_idle_screen_now(draw_target, last_card_present, &app_enum_state);
                         }
                         defmt::debug!(
                             "Returned to Normal mode, card_present={}",
@@ -1208,8 +1211,14 @@ fn main() -> ! {
                         // The idle screen again. The assignment above keeps the loop from seeing a change of
                         // the card, and so from redrawing: without this the keypad stayed up after the entry
                         // had ended (on the board, 2026-12-22, after an entry timed out: #669).
+                        // It is the loop's own screen, the apps found on the card included; and a
+                        // card that went while the keypad was up takes its apps with it, as the
+                        // loop drops them when it sees a card go.
+                        if !last_card_present {
+                            app_enum_state.reset();
+                        }
                         if let Some((ref mut draw_target, _, _)) = display_state {
-                            draw_idle_screen(draw_target, last_card_present, &[]);
+                            draw_idle_screen_now(draw_target, last_card_present, &app_enum_state);
                         }
                         defmt::debug!(
                             "Returned to Normal mode, card_present={}",
