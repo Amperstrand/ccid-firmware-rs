@@ -19,6 +19,40 @@
 - This is the question #193's hardware comment left open — "owner eyes
   decide if the panel renders". At boot, before this, it did not.
 
+### Fixed — the PIN pad with nobody at the panel: the tick, the touch controller, the idle screen
+
+Found on 2026-12-22 on an F469I-DISCO (`f469-specter-film`), by asking
+the PIN pad over USB with no finger at the panel. The board has no slot,
+so the card was a scratch build's; nothing of that is in these commits.
+
+- **The millisecond tick never ran.** `TICK_COUNT` is written by the
+  SysTick exception and by nothing else, and nothing started SysTick for
+  it: the bring-up used it only as a blocking delay, which stops the
+  counter and never arms its interrupt. Read from the registers as a PIN
+  entry began: CSR `0x00000000`, `get_tick_ms()` 0. SysTick is now
+  started before the main loop. With it: CSR `0x00010007`, the tick
+  counting.
+- **The PIN loop waited for a finger.** `detect_touch` (the BSP's
+  `ft6x06`, DougAnderson444/ft6x06 at `cc352f8`) loops until something
+  touches. Called as the question its documentation asks, it kept the
+  first turn of the loop forever: no timeout, no redraw, and — USB being
+  polled at the top of that loop — no answer to the host. Probed on the
+  board: "calling detect_touch", and nothing after for 35 s. The loop now
+  reads `td_status` and reads the touch only when there is one.
+- **The keypad stayed after the entry had ended** (#669). On leaving PIN
+  mode the loop set `last_card_present` to the present state, which is
+  what keeps it from redrawing. The idle screen is drawn where the mode
+  returns.
+- **Shown on the board:** the PIN loop turning ten times a second;
+  `PIN entry timeout`, `PIN entry complete: Timeout` eight seconds after
+  the entry began, to the tick; and the panel — the keypad up during the
+  entry, then the idle screen after it, where before the fix the keypad
+  stayed (`docs/evidence/2026-12-22-pinpad-nobody-at-the-panel.jpg`).
+- **Not fixed, its own issue:** the host is still not answered. The
+  entry's answer is written — ten bytes, `tx_len` 10 after the exchange —
+  and never reaches the bulk IN endpoint. A gate in the wrapper's poll
+  did not change that on the board, and is not in these commits.
+
 ### Changed — #658: the F469 uses the chip's full 320 KB of SRAM
 
 - `firmware/ccid-firmware/memory.x`: `RAM` is `320K` (RM0386 Rev 6 §2.3.1:
