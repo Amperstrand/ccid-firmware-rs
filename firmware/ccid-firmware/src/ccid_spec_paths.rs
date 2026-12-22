@@ -90,6 +90,7 @@ const T0_ATR: [u8; 2] = [0x3B, 0x00];
 /// simulate card removal/insertion between handler calls.
 struct FlippableDriver {
     present: bool,
+    power_on_fails: bool,
     atr: [u8; 33],
     atr_len: usize,
     power_off_count: u32,
@@ -103,6 +104,7 @@ impl FlippableDriver {
         a[..len].copy_from_slice(&atr[..len]);
         Self {
             present,
+            power_on_fails: false,
             atr: a,
             atr_len: len,
             power_off_count: 0,
@@ -113,12 +115,25 @@ impl FlippableDriver {
     fn flip(&mut self, present: bool) {
         self.present = present;
     }
+
+    /// The #583/#630 phantom: the detect pin says a card is there while
+    /// every activation fails (a floating pin, a card that never
+    /// answers). The F746 build's wrapper reports exactly this shape —
+    /// its raw pin, no PresenceValidator of its own.
+    fn phantom(present: bool) -> Self {
+        let mut d = Self::new(present, &T0_ATR);
+        d.power_on_fails = true;
+        d
+    }
 }
 
 impl SmartcardDriver for FlippableDriver {
     type Error = MockError;
 
     fn power_on(&mut self) -> core::result::Result<&[u8], Self::Error> {
+        if self.power_on_fails {
+            return Err(MockError("phantom pin: no card ever answers"));
+        }
         Ok(&self.atr[..self.atr_len])
     }
     fn power_off(&mut self) {
@@ -787,6 +802,72 @@ fn test_card_insertion_notifies_once_and_lands_inactive() {
     assert_eq!(h.check_card_presence(), None, "no second edge");
 }
 
+#[test]
+fn test_notify_slot_change_agrees_with_slot_status_when_the_guard_demotes() {
+    // #630 (the F746 shape): the bit-bang wrapper reports its raw
+    // detect pin — it has no PresenceValidator of its own (main.rs),
+    // unlike the F469 wrapper — so a pin that stays asserted while
+    // every activation fails must not put the two host answers in
+    // disagreement: NotifySlotChange saying present+changed (0x03)
+    // while GetSlotStatus answers NO_ICC on the demoted #583 guard.
+    // The notification's presence bit rides the guarded change value
+    // check_card_presence() returns — the same view GetSlotStatus
+    // answers with.
+    let mut h = CcidMessageHandler::new(FlippableDriver::phantom(true), CHERRY_VID);
+    assert_eq!(h.slot_state(), SlotState::PresentInactive);
+
+    // Three failed activations — the PRESENCE_DEMOTE_THRESHOLD (#583).
+    for seq in 1..=3u8 {
+        let resp = exchange(
+            &mut h,
+            &ccid_request(PC_TO_RDR_ICC_POWER_ON, 0, seq, [0x00, 0, 0], &[]),
+        );
+        assert_eq!(cmd_status(&resp), COMMAND_STATUS_FAILED, "activation {seq}");
+    }
+
+    // The next presence poll lands the demotion as a change. Both host
+    // answers must agree: GetSlotStatus says NO_ICC, so the
+    // notification byte is absent+changed (0x02), never 0x03.
+    let Some(present) = h.check_card_presence() else {
+        panic!("the demotion must arrive as a presence change");
+    };
+    assert_eq!(present, false);
+    let status = exchange(
+        &mut h,
+        &ccid_request(PC_TO_RDR_GET_SLOT_STATUS, 0, 0x10, [0; 3], &[]),
+    );
+    assert_eq!(icc_status(&status), ICC_STATUS_NO_ICC);
+    assert_eq!(
+        h.notify_slot_change_bytes(present, true),
+        [RDR_TO_PC_NOTIFY_SLOT_CHANGE, 0x02]
+    );
+
+    // The same agreement under a FORCED present card (the harness
+    // phantom): forced presence does not resurrect a demoted slot —
+    // the notification still agrees with GetSlotStatus.
+    let mut h = CcidMessageHandler::new(FlippableDriver::phantom(false), CHERRY_VID);
+    h.set_card_present(true);
+    for seq in 1..=3u8 {
+        let _ = exchange(
+            &mut h,
+            &ccid_request(PC_TO_RDR_ICC_POWER_ON, 0, seq, [0x00, 0, 0], &[]),
+        );
+    }
+    let Some(present) = h.check_card_presence() else {
+        panic!("the demotion must arrive as a presence change");
+    };
+    assert_eq!(present, false);
+    let status = exchange(
+        &mut h,
+        &ccid_request(PC_TO_RDR_GET_SLOT_STATUS, 0, 0x11, [0; 3], &[]),
+    );
+    assert_eq!(icc_status(&status), ICC_STATUS_NO_ICC);
+    assert_eq!(
+        h.notify_slot_change_bytes(present, true),
+        [RDR_TO_PC_NOTIFY_SLOT_CHANGE, 0x02]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 6. Mid-transfer card removal
 // ---------------------------------------------------------------------------
@@ -803,7 +884,9 @@ fn test_card_removal_resets_slot_and_powers_off_driver() {
 
     // When: the card is yanked
     h.driver_mut().flip(false);
-    assert_eq!(h.check_card_presence(), Some(true));
+    // (#630: the poll reports the NEW guarded presence — false here —
+    // not just "something changed"; the notification bit rides it.)
+    assert_eq!(h.check_card_presence(), Some(false));
 
     // Then: the slot reports absent and the driver was powered off.
     assert_eq!(h.slot_state(), SlotState::Absent);

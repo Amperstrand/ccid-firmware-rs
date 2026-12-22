@@ -376,8 +376,15 @@ impl<D: SmartcardDriver> CcidMessageHandler<D> {
         (len, &self.tx_buffer[..len])
     }
 
+    /// Poll the core for a presence change: `Some(present)` = the slot's
+    /// presence CHANGED, and this is the new, GUARDED value — the same
+    /// #583 PresenceGuard view GetSlotStatus answers with. The
+    /// NotifySlotChange presence bit must ride this value, not a fresh
+    /// driver read, or the two host answers can disagree (#630: a
+    /// present+changed notification against a NO_ICC slot status on the
+    /// demoted F746 pin). `None` = no change.
     pub fn check_card_presence(&mut self) -> Option<bool> {
-        let changed = self.core.check_card_change().map(|_| true);
+        let changed = self.core.check_card_change();
         if changed.is_some() && !self.core.presence_state().present {
             ccid_info!("Card removed, powering off driver");
             self.rx_len = 0;
