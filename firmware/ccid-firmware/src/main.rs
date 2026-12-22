@@ -1112,6 +1112,12 @@ fn main() -> ! {
                         }
                         mode = AppMode::Normal;
                         last_card_present = ccid_class.is_card_present();
+                        // The idle screen again. The assignment above keeps the loop from seeing a change of
+                        // the card, and so from redrawing: without this the keypad stayed up after the entry
+                        // had ended (on the board, 2026-12-22, after an entry timed out: #669).
+                        if let Some((ref mut draw_target, _, _)) = display_state {
+                            draw_idle_screen(draw_target, last_card_present, &[]);
+                        }
                         defmt::debug!(
                             "Returned to Normal mode, card_present={}",
                             last_card_present
@@ -1199,6 +1205,12 @@ fn main() -> ! {
                         }
                         mode = AppMode::Normal;
                         last_card_present = ccid_class.is_card_present();
+                        // The idle screen again. The assignment above keeps the loop from seeing a change of
+                        // the card, and so from redrawing: without this the keypad stayed up after the entry
+                        // had ended (on the board, 2026-12-22, after an entry timed out: #669).
+                        if let Some((ref mut draw_target, _, _)) = display_state {
+                            draw_idle_screen(draw_target, last_card_present, &[]);
+                        }
                         defmt::debug!(
                             "Returned to Normal mode, card_present={}",
                             last_card_present
