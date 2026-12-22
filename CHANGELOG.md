@@ -37,17 +37,35 @@ so the card was a scratch build's; nothing of that is in these commits.
   touches. Called as the question its documentation asks, it kept the
   first turn of the loop forever: no timeout, no redraw, and — USB being
   polled at the top of that loop — no answer to the host. Probed on the
-  board: "calling detect_touch", and nothing after for 35 s. The loop now
-  reads `td_status` and reads the touch only when there is one.
+  board: "calling detect_touch", and nothing after it to the end of the
+  run; and the panel did not change again — the keypad is drawn after the
+  touch poll, and it never came. The loop now reads `td_status` and reads
+  the touch only when there is one.
 - **The keypad stayed after the entry had ended** (#669). On leaving PIN
   mode the loop set `last_card_present` to the present state, which is
   what keeps it from redrawing. The idle screen is drawn where the mode
   returns.
-- **Shown on the board:** the PIN loop turning ten times a second;
-  `PIN entry timeout`, `PIN entry complete: Timeout` eight seconds after
-  the entry began, to the tick; and the panel — the keypad up during the
-  entry, then the idle screen after it, where before the fix the keypad
-  stayed (`docs/evidence/2026-12-22-pinpad-nobody-at-the-panel.jpg`).
+- **Found in review, and not shown on the board: the idle screen after the
+  entry listed no app.** The screen drawn on leaving PIN mode was given an
+  empty list of apps, where the main loop's is given what it enumerated;
+  and the return sets `last_card_present`, which keeps the loop from
+  redrawing. A card that stayed in showed no apps until it was taken out
+  and put back. The screen now has one way in, which takes its rows from
+  the enumeration state, and a card that went during the entry takes its
+  apps with it. The board's last run does not show it either way — no app
+  is listed before the request or after the entry — so this is owed to a
+  board: a card enumerated before a PIN entry, and its apps still listed
+  after it.
+- **Shown on the board** (`docs/evidence/2026-12-22-pinpad-nobody-at-the-panel.jpg`:
+  the bench camera's frames, each by its own time; three runs, four frames
+  each). With the tick started and `detect_touch` still called: no keypad,
+  ever — the panel's last change is a second after the request, and it is
+  the same 18 s later. With the touch poll fixed and the idle screen not
+  yet drawn on return: the keypad up, and still up 30 s after it came up. With all three: the keypad during the entry, and
+  the idle screen again at the timeout, its outline still fading. And in
+  the log, the loop turning ten times a second; `PIN entry timeout`, `PIN
+  entry complete: Timeout` eight seconds after the entry began, to the
+  tick.
 - **Not fixed, its own issue:** the host is still not answered. The
   entry's answer is written — ten bytes, `tx_len` 10 after the exchange —
   and never reaches the bulk IN endpoint. A gate in the wrapper's poll
