@@ -929,6 +929,27 @@ fn main() -> ! {
     #[cfg(not(feature = "display"))]
     let display_state: Option<()> = None;
 
+    // The millisecond tick. SysTick's exception handler (above) increments TICK_COUNT, and nothing
+    // had started SysTick for it: the bring-up used it only as a blocking delay, which stops the
+    // counter when it is done and never arms its interrupt. On the board (2026-12-22, F469I-DISCO):
+    // CSR 0x00000000 and get_tick_ms() 0, seconds into a run — so no PIN entry could time out,
+    // and a host that had asked for one waited for an answer that never came. SysTick is started
+    // here, after the delay's last use; nothing uses it as a delay after this point.
+    #[cfg(all(feature = "display", target_arch = "arm", target_os = "none"))]
+    {
+        let mut syst = unsafe { cortex_m::peripheral::Peripherals::steal().SYST };
+        // The firmware's own clock, as its diagnostics count DWT cycles with it.
+        let hclk = ccid_firmware_rs::ccid_core::UPTIME_CLOCK_HZ;
+        syst.set_clock_source(cortex_m::peripheral::syst::SystClkSource::Core);
+        syst.set_reload(hclk / 1000 - 1); // 1 ms; the reload register takes 24 bits: any clock up to 16.7 GHz
+        syst.clear_current();
+        syst.enable_interrupt();
+        syst.enable_counter();
+        defmt::info!(
+            "SysTick started as the millisecond tick: {} cycles per tick",
+            hclk / 1000
+        );
+    }
     defmt::info!("Entering main loop");
 
     // =========================================================================
