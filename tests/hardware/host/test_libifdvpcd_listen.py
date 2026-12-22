@@ -52,12 +52,6 @@ ANY = "00000000"       # 0.0.0.0: every interface, as upstream has it
 LOOPBACK = "0100007F"  # 127.0.0.1
 LISTENING = "0A"
 
-# The USB readers of the bench are the system pcscd's: this pcscd is for
-# its vpcd reader alone. The list is the bench lane instances'
-# (pcscd-lane@<lane>.service.d/override.conf): pcsc-lite has no switch
-# that turns USB hotplug off, only this name filter.
-USB_FILTER = "Cherry:ACS:OMNIKEY:Gemalto"
-
 NOT_KNOWN = ("libifdvpcd: IFDVPCD_LISTEN=sideway is not known (loopback or"
              " any): the listener stays on the loopback only")
 
@@ -168,8 +162,9 @@ class VpcdLane:
         # systemd-socket-activate does not hand its own environment on:
         # a variable reaches the daemon with -E, as an Environment= line
         # does in a unit's override. So nothing set around this test
-        # changes what the daemon loads.
-        setenv = ["-E", f"PCSCLITE_FILTER_IGNORE_READER_NAMES={USB_FILTER}"]
+        # changes what the daemon loads. (The USB reader filter rides
+        # _daemon_argv itself now, with the same -E.)
+        setenv = []
         if self._value is not None:
             setenv += ["-E", f"IFDVPCD_LISTEN={self._value}"]
         argv = lane_pcscd._daemon_argv(self.sock, self._conf, ())
