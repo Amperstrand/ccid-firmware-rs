@@ -1240,7 +1240,26 @@ disable when idle per the nucula row above.
 
 ### Codex review feedback — ALWAYS check before/during/after PR work
 
-Every PR on this repo gets an automated Codex-bot review (user
+**Automatic review is OFF (owner decision, 2026-12-21).** Codex no longer
+reviews every PR. A review is *requested* — `@codex review` in a PR
+comment — for a change that warrants one, and then everything below holds
+as written: rule 0 is the gate, the review is waited for and triaged. For a
+change that does not warrant one, 0b applies at once: the self-review is
+the gate, recorded the same way, with no wait.
+
+- **Request a review for:** the protocol layers (CCID messages, APDU
+  handling, parsers of card or host input); the PIN and key paths; the USB
+  transport; the build and CI that judge the work; a dependency change
+  with a crypto or parser surface; anything a lane is unsure about.
+- **Do not request one for:** documentation, evidence pages,
+  lockfile-only refreshes, pins moved within policy, comments and renames.
+
+Why: the automatic review spent the account's review quota on docs-only
+pull requests, and when the quota ran out (2026-12-21, 00:05Z) every
+review failed — its summary reading `has_any_findings: true` for its own
+failure. Read the review's status line, not its receipt.
+
+Every PR that asks for one gets a Codex-bot review (user
 `chatgpt-codex-connector[bot]`) with P1/P2/P3-badged findings. These
 are HIGH-SIGNAL: the 2026-10-11 sweep found **53 items across 13
 merged PRs — 38 had never been addressed**, including real protocol
@@ -1250,9 +1269,10 @@ that host tests missed because the mocks modeled the wrong behavior.
 **The rules (rule 0 is a HARD MERGE GATE — owner directive 2026-10-20;
 AMENDED 2026-10-21 — see the self-review fallback in 0b):**
 
-0. **NO PR MERGES BEFORE ITS CODEX REVIEW IS READ AND TRIAGED.**
-   The bot reviews the PR head within ~5–30 min of each push. A green
-   CI is NOT merge permission. Before merging:
+0. **NO PR MERGES BEFORE A REQUESTED CODEX REVIEW IS READ AND TRIAGED.**
+   The bot reviews the PR head within ~5–30 min of the comment, and of
+   each push after it. A green CI is NOT merge permission. Before merging
+   a PR that asked for a review:
    - The Codex review for the **head commit** must exist
      (`gh api repos/Amperstrand/ccid-firmware-rs/pulls/N/reviews`);
      if it has not landed yet, WAIT for it. Never merge in the gap.
@@ -1265,10 +1285,11 @@ AMENDED 2026-10-21 — see the self-review fallback in 0b):**
      exists to prevent. (First enforcement: #341/#345, both held open
      until their reviews landed and were fixed+replied in 99cf263a /
      03140058.)
-   b. **Self-review fallback (owner amendment, 2026-10-21)**: when the
-     bot has produced NO review on the head after reasonable latency
-     (retrigger once with an `--allow-empty` commit, then ~45+ min
-     quiet), a substantive SELF-review satisfies the gate: read the
+   b. **Self-review fallback (owner amendment, 2026-10-21; extended
+      2026-12-21)**: when no review was requested for the PR, or the bot
+      has produced NO review on the head after reasonable latency when one
+      was (ask `@codex review` once more, then ~45+ min quiet), a
+      substantive SELF-review satisfies the gate: read the
      full diff (not the description), run the branch's test gates
      locally, verify claimed-against-actual — then record one PR-reply
      line "self-reviewed per 0b: <what was checked, which tests ran>"
