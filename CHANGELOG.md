@@ -61,11 +61,11 @@ so the card was a scratch build's; nothing of that is in these commits.
   each). With the tick started and `detect_touch` still called: no keypad,
   ever — the panel's last change is a second after the request, and it is
   the same 18 s later. With the touch poll fixed and the idle screen not
-  yet drawn on return: the keypad up, and still up 30 s after it came up. With all three: the keypad during the entry, and
-  the idle screen again at the timeout, its outline still fading. And in
-  the log, the loop turning ten times a second; `PIN entry timeout`, `PIN
-  entry complete: Timeout` eight seconds after the entry began, to the
-  tick.
+  yet drawn on return: the keypad up, and still up 30 s after it came up.
+  With all three: the keypad during the entry, and the idle screen again
+  at the timeout, its outline still fading. And in the log, the loop
+  turning ten times a second; `PIN entry timeout`, `PIN entry complete:
+  Timeout` eight seconds after the entry began, to the tick.
 - **Not fixed, its own issue:** the host is still not answered. The
   entry's answer is written — ten bytes, `tx_len` 10 after the exchange —
   and never reaches the bulk IN endpoint. A gate in the wrapper's poll
