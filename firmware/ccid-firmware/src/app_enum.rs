@@ -157,6 +157,19 @@ impl AppEnumerationState {
         self.apps.iter().filter(|app| app.found).map(|app| app.name)
     }
 
+    /// The names of the apps found, as rows for a screen that takes a slice, and
+    /// how many of the rows are used: the found names first, in `KNOWN_APPS`
+    /// order, the rest empty. There is a row per app, so none is left out.
+    pub fn detected_names_rows(&self) -> ([&'static str; APP_COUNT], usize) {
+        let mut rows = [""; APP_COUNT];
+        let mut used = 0;
+        for name in self.detected_names() {
+            rows[used] = name;
+            used += 1;
+        }
+        (rows, used)
+    }
+
     /// Check if enumeration has been done
     pub fn is_enumerated(&self) -> bool {
         self.enumerated
@@ -190,5 +203,40 @@ mod tests {
         assert!(!state.enumerate_if_needed(&mut handler, false));
         assert_eq!(handler.diagnostics().apdu_tx_count as usize, APP_COUNT);
         assert!(!state.is_enumerated());
+    }
+
+    /// The idle screen after a PIN entry once listed no app: its caller passed an
+    /// empty list where the main loop passes what enumeration found, and with a
+    /// card that stayed in nothing redrew (#671). The rows come from the state.
+    #[test]
+    fn idle_screen_rows_hold_the_names_found_and_nothing_else() {
+        let mut state = AppEnumerationState::new();
+
+        // Nothing enumerated: no row used, and the rows carry no name.
+        let (rows, used) = state.detected_names_rows();
+        assert_eq!(used, 0);
+        assert!(rows.iter().all(|name| name.is_empty()));
+
+        // Three of the five probes answered 9000: three rows, in KNOWN_APPS order.
+        let driver = MockSmartcardDriver::new()
+            .card_present(true)
+            .with_apdu_response(&[0x90, 0x00])
+            .with_apdu_response(&[0x6A, 0x82])
+            .with_apdu_response(&[0x90, 0x00])
+            .with_apdu_response(&[0x90, 0x00])
+            .with_apdu_response(&[0x6D, 0x00]);
+        let mut handler = CcidMessageHandler::new(driver, 0x046a);
+        assert!(state.enumerate_if_needed(&mut handler, true));
+
+        let (rows, used) = state.detected_names_rows();
+        assert_eq!(used, 3);
+        assert_eq!(&rows[..used], &["OpenPGP", "SeedKeeper", "FIDO2"]);
+        assert!(rows[used..].iter().all(|name| name.is_empty()));
+
+        // The card gone: no rows, as the screen draws for an absent card.
+        state.reset();
+        let (rows, used) = state.detected_names_rows();
+        assert_eq!(used, 0);
+        assert!(rows.iter().all(|name| name.is_empty()));
     }
 }
