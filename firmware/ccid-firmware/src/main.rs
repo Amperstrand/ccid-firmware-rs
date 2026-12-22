@@ -1043,7 +1043,11 @@ fn main() -> ! {
                     let touch_point =
                         if let Some((_, ref mut touch_ctrl, ref mut i2c)) = display_state {
                             if let Some(ref mut t) = touch_ctrl {
-                                if let Ok(num) = t.detect_touch(i2c) {
+                                // td_status, not detect_touch: that one loops until something touches the panel. A PIN pad with
+                                // nobody at it would never reach its timeout, its next redraw, or -- since USB is polled at the
+                                // top of this loop -- its host again. On the board (2026-12-22, F469I-DISCO): the first turn
+                                // entered it and never returned. The count of fingers is the register's low nibble.
+                                if let Ok(num) = t.td_status(i2c).map(|status| status & 0x0F) {
                                     if num > 0 {
                                         if let Ok(point) = t.get_touch(i2c, 1) {
                                             Some(Point::new(point.x as i32, point.y as i32))
@@ -1123,7 +1127,7 @@ fn main() -> ! {
                     let touch_point =
                         if let Some((_, ref mut touch_ctrl, ref mut i2c)) = display_state {
                             if let Some(ref mut t) = touch_ctrl {
-                                if let Ok(num) = t.detect_touch(i2c) {
+                                if let Ok(num) = t.td_status(i2c).map(|status| status & 0x0F) {
                                     if num > 0 {
                                         if let Ok(point) = t.get_touch(i2c, 1) {
                                             Some(Point::new(point.x as i32, point.y as i32))
