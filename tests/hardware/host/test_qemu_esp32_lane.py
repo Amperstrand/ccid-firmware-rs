@@ -204,10 +204,12 @@ def _daemon_argvs(started):
     return [a for a in started if "/usr/sbin/pcscd" in a]
 
 
-def test_daemon_argv_default_is_the_legacy_list_and_extra_args_follow_disable_polkit():
-    legacy = ["systemd-socket-activate", "-l", "/run/x.sock", "--",
-              "/usr/sbin/pcscd", "--foreground", "--disable-polkit", "-c", "/tmp/c"]
-    assert lane_pcscd._daemon_argv("/run/x.sock", Path("/tmp/c"), ()) == legacy
+def test_daemon_argv_default_list_and_extra_args_follow_disable_polkit():
+    base = ["systemd-socket-activate", "-l", "/run/x.sock",
+            "-E", f"PCSCLITE_FILTER_IGNORE_READER_NAMES={lane_pcscd.USB_FILTER}",
+            "--",
+            "/usr/sbin/pcscd", "--foreground", "--disable-polkit", "-c", "/tmp/c"]
+    assert lane_pcscd._daemon_argv("/run/x.sock", Path("/tmp/c"), ()) == base
     argv = lane_pcscd._daemon_argv("/run/x.sock", Path("/tmp/c"), ("--info",))
     assert argv[argv.index("--disable-polkit") + 1] == "--info"
     assert argv[argv.index("--info") + 1:] == ["-c", "/tmp/c"]
@@ -215,8 +217,34 @@ def test_daemon_argv_default_is_the_legacy_list_and_extra_args_follow_disable_po
     # LISTEN_PID, so a strace or shell in between would make pcscd take its
     # non-activated path - which unlinks the SYSTEM's /run/pcscd/pcscd.comm
     # and binds its own there (bench incident 2026-12-03, lane_pcscd.py).
-    for a in (legacy, argv):
+    for a in (base, argv):
         assert a[a.index("--") + 1] == "/usr/sbin/pcscd"
+
+
+def test_daemon_argv_passes_the_usb_reader_filter_with_E_not_the_environment():
+    """#657: a variable exported around LanePcscd never reaches its pcscd -
+    on systemd 255, systemd-socket-activate execs the daemon with only
+    LISTEN_FDS, LISTEN_PID and what -E (--setenv) names (measured on
+    ai-legion with /usr/bin/env as the service). So the USB reader filter
+    rides the argv, ahead of the '--' separator (-E is the activator's
+    option, not pcscd's), and a caller that owns other readers passes its
+    own list."""
+    def value(argv):
+        i = argv.index("-E")
+        name, eq, val = argv[i + 1].partition("=")
+        assert eq and name == "PCSCLITE_FILTER_IGNORE_READER_NAMES"
+        return val
+
+    argv = lane_pcscd._daemon_argv("/run/x.sock", Path("/tmp/c"), ())
+    assert argv.index("-E") < argv.index("--")
+    assert value(argv) == lane_pcscd.USB_FILTER
+    # The bench lane instances' list (pcscd-lane@<lane>.service.d/
+    # override.conf), locked here: a new USB reader on the bench extends
+    # it in this ONE place.
+    assert lane_pcscd.USB_FILTER == "Cherry:ACS:OMNIKEY:Gemalto"
+    own = lane_pcscd._daemon_argv("/run/x.sock", Path("/tmp/c"), (),
+                                  usb_filter="Cherry")
+    assert value(own) == "Cherry"
 
 
 def test_external_reader_replaces_the_sim_and_pcscd_args_reach_both_argv_lists(tmp_path, monkeypatch):
@@ -242,6 +270,10 @@ def test_external_reader_replaces_the_sim_and_pcscd_args_reach_both_argv_lists(t
         for d in daemons:
             assert d[d.index("--disable-polkit") + 1] == "--info"
             assert d[d.index("-c") + 1] == str(lane_dir / "conf")
+            # the filter reaches the daemon LanePcscd actually starts, on
+            # start AND restart alike
+            assert d[d.index("-E") + 1] == \
+                f"PCSCLITE_FILTER_IGNORE_READER_NAMES={lane_pcscd.USB_FILTER}"
         pid, sock = int(pidfile.read_text()), lane.sock
         assert Path(f"/proc/{pid}").exists()
     assert not Path(f"/proc/{pid}").exists()            # stopped AND reaped by __exit__

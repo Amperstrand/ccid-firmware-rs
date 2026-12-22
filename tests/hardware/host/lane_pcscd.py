@@ -28,6 +28,11 @@ unprivileged user on a hosted runner, where
     unlinks the SYSTEM's /run/pcscd/pcscd.comm, binds its own there and
     deletes the path again at exit (pcscdaemon.c InitializeSocket, 2.0.3;
     bench incident 2026-12-03). Locked by test_qemu_esp32_lane.py.
+
+    USB READERS. The host's USB readers belong to the system pcscd, and a
+    lane's daemon is for its own serial reader alone — so _daemon_argv
+    ignores them by NAME (USB_FILTER), with -E: see there for why the
+    variable cannot ride the environment (#657).
 """
 import os
 import subprocess
@@ -39,6 +44,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LIBCCIDTWIN = "/usr/lib/pcsc/drivers/serial/libccidtwin.so"
 FRIENDLY = "GemPC Twin SIM (gempc_sim)"
+# USB readers the lane's pcscd must ignore: the host's belong to the
+# SYSTEM pcscd, and a lane is for its own reader alone (AGENTS "Host
+# pcscd instances"; pcsc-lite has no hotplug-off switch, only this name
+# filter). The list is the bench lane instances'
+# (pcscd-lane@<lane>.service.d/override.conf) — extend it there when a
+# new USB reader reaches the bench.
+USB_FILTER = "Cherry:ACS:OMNIKEY:Gemalto"
 
 HAVE_PCSCD = bool(
     __import__("shutil").which("/usr/sbin/pcscd")
@@ -66,7 +78,8 @@ def _socket_dir() -> Path:
     return d
 
 
-def _daemon_argv(sock: str, conf: Path, extra_args) -> list[str]:
+def _daemon_argv(sock: str, conf: Path, extra_args,
+                 usb_filter: str = USB_FILTER) -> list[str]:
     """The lane's pcscd command line (start and restart alike).
 
     --disable-polkit is scoped to THIS instance on purpose.
@@ -85,8 +98,16 @@ def _daemon_argv(sock: str, conf: Path, extra_args) -> list[str]:
     error-only, so a lane that asserts on driver INFO lines (libccidtwin's
     `Firmware: ...`, reference/CCID/src/ccid_serial.c:896) passes
     ("--info",).
+
+    `usb_filter` names the USB readers the daemon ignores (USB_FILTER,
+    the bench lane instances' list, by default); a caller that owns other
+    readers passes its own.
     """
-    return ["systemd-socket-activate", "-l", sock, "--",
+    # -E, not the environment: on systemd 255, systemd-socket-activate
+    # execs the daemon with only LISTEN_FDS, LISTEN_PID and what -E
+    # names — everything exported around LanePcscd is dropped (#657).
+    return ["systemd-socket-activate", "-l", sock,
+            "-E", f"PCSCLITE_FILTER_IGNORE_READER_NAMES={usb_filter}", "--",
             "/usr/sbin/pcscd", "--foreground", "--disable-polkit",
             *[str(a) for a in extra_args], "-c", str(conf)]
 
