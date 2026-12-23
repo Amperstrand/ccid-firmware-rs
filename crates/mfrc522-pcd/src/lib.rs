@@ -343,6 +343,16 @@ impl<I2C: I2c> PcdTransceiver for Mfrc522Transceiver<I2C> {
 
         let response = match frame {
             Frame::Short(data) => {
+                // The 7-bit short frame is the REQA/WUPA transport (ISO
+                // 14443-3 short frames; both bytes live in the mfrc522
+                // dep's command layer) — libnfc's contract for it:
+                // LIBNFC: @note For example the REQA (0x26) command (first anti-collision command of
+                // LIBNFC: ISO14443-A) must be precise 7 bits long. This is not possible by using
+                // LIBNFC: nfc_initiator_transceive_bytes(). With that function you can only
+                // LIBNFC: communicate frames that consist of full bytes. When you send a full byte (8
+                // LIBNFC: bits + 1 parity) with the value of REQA (0x26), a tag will simply not
+                // LIBNFC: respond. More information about this can be found in the anti-collision
+                // LIBNFC: example (\e nfc-anticol).
                 let fifo = self.mfrc522.transceive::<2>(data.as_slice(), 7, 0)?;
                 if fifo.valid_bits != 0 {
                     return Err(Mfrc522Error::Protocol);
@@ -354,6 +364,16 @@ impl<I2C: I2c> PcdTransceiver for Mfrc522Transceiver<I2C> {
                     .to_vec()
             }
             Frame::BitOriented(data) => {
+                // Anticollision (SELECT/SELECT_ALL) rides bit-oriented
+                // frames with trailing-bit parity — libnfc's worked
+                // example (the mfrc522 dep's command layer supplies the
+                // odd-parity bytes):
+                // LIBNFC: @note For example if you send the SELECT_ALL (0x93, 0x20) = [ 10010011,
+                // LIBNFC: 00100000 ] command, you have to supply the following parity bytes (0x01,
+                // LIBNFC: 0x00) to define the correct odd parity bits. This is only an example to
+                // LIBNFC: explain how it works, if you just are sending two bytes with ISO14443-A
+                // LIBNFC: compliant parity bits you better can use the
+                // LIBNFC: nfc_initiator_transceive_bytes() function.
                 let tx_last_bits = data.get(1).copied().unwrap_or_default() & 0x07;
                 let fifo =
                     self.mfrc522

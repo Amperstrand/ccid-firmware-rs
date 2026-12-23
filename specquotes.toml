@@ -221,3 +221,37 @@ comment_marker = "OSMO_7816"
 format = "markdown"
 file = "reference/ST/stm32-mw-usb-device/Class/CCID/Inc/usbd_ccid.h"
 comment_marker = "ST_CCID"
+
+# libnfc (issue #142's ISO 14443-3/4 task, the 2026-12-23 session): the
+# free/libre ISO 14443-A framing reference. LGPL-3.0-or-later, quote-only
+# vendored under reference/libnfc/ (pin in its PROVENANCE.md).
+# The REQA (0x26) 7-bit short-frame contract behind mfrc522-pcd's
+# Frame::Short (transceive::<2>(…, 7, 0)) — a full byte with REQA's
+# value gets no answer.
+[sources.LIBNFC]
+format = "markdown"
+file = "reference/libnfc/nfc.c"
+comment_marker = "LIBNFC"
+
+# Same task: the verbose ATS decode — the FSD/FSDI table
+# (iMaxFrameSizes, indexed by abtAts[0] & 0x0F = T0's FSCI nibble), the
+# TA(1)/TB(1)/TC(1) presence bits, the historical bytes.
+[sources.LIBNFC_ATS]
+format = "markdown"
+file = "reference/libnfc/target-subr.c"
+comment_marker = "LIBNFC_ATS"
+
+# Same task: iso14443a_locate_historical_bytes — the T0
+# interface-byte presence walk (@see ISO/IEC 14443-4 (5.2.7 Historical
+# bytes)) that pn7160-nci's ats_to_atr mirrors.
+[sources.LIBNFC_HIST]
+format = "markdown"
+file = "reference/libnfc/iso14443-subr.c"
+comment_marker = "LIBNFC_HIST"
+
+# Same task: nfc_iso14443a_info — abtAts[254] and the FSD-2 /
+# FSD=256-for-FSDI=8-in-RATS note, the ATS size ceiling.
+[sources.LIBNFC_TYPES]
+format = "markdown"
+file = "reference/libnfc/nfc-types.h"
+comment_marker = "LIBNFC_TYPES"
