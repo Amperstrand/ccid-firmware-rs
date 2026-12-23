@@ -1,9 +1,16 @@
 //! Deterministic synthetic-card responder — the #261 tier-a table
 //! ported from `tests/hardware/nfc/vpicc_table.py` (byte-identical
-//! doctrine, self-marking: every answer carries [`MARKER`] and/or
-//! synthetic A5/5A filler so no RF trace can be mistaken for a real
-//! SE). Serves the listen role only — never wallet funds, payment
-//! credentials, or real JavaCard keys.
+//! doctrine). Serves the listen role only — never wallet funds,
+//! payment credentials, or real JavaCard keys.
+//!
+//! Self-marking is partial, as in the fixture: of the eight table
+//! rows, three carry a mark — the ISD SELECT's FCI embeds [`MARKER`],
+//! and INITIALIZE UPDATE and GET DATA answer synthetic A5/5A filler —
+//! while five (EXTERNAL AUTHENTICATE, GET STATUS, LOAD, INSTALL,
+//! DELETE) answer a bare `90 00`; the refusals (`6A 82`, short-APDU
+//! `67 00`) carry no mark either. A trace that includes the SELECT
+//! or a data answer is provably this table; one that holds only bare
+//! acknowledgements — a plausible GP tail — could be a real SE.
 
 /// Visible synthetic identity for every FCI this table emits (the
 /// vpicc_table marker convention, distinct string so a firmware listen
