@@ -256,8 +256,14 @@ impl<'bus, Bus: UsbBus, D: SmartcardDriver> UsbClass<Bus> for CcidClass<'bus, Bu
         self.core
             .poll_diagnostics(unsafe { ccid_firmware_rs::dwt_watchdog::cyccnt() });
 
-        if let Some(true) = self.core.check_card_presence() {
-            self.send_notify_slot_change(self.core.is_card_present(), true);
+        // #630: the notification's presence bit rides the guarded change
+        // value check_card_presence() returns — the same view
+        // GetSlotStatus answers with. A fresh is_card_present() read here
+        // is forced-aware but blind to the #583 PresenceGuard, which let
+        // NotifySlotChange say present+changed (0x03) while GetSlotStatus
+        // answered NO_ICC on the demoted F746 pin.
+        if let Some(present) = self.core.check_card_presence() {
+            self.send_notify_slot_change(present, true);
         }
 
         self.try_send();
