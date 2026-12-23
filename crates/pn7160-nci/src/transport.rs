@@ -115,7 +115,14 @@ pub fn ats_to_atr(ats: &[u8]) -> Option<Vec<u8, 32>> {
     }
     // ISO 14443-4 §5.1.1 T0: high nibble = interface-byte presence mask
     // (b8=TA1, b7=TB1, b6=TC1, b5=TD1; each consumed TD's high nibble is
-    // the next mask).
+    // the next mask). libnfc decodes the same T0 bits (and walks the
+    // same layout in its own historical-bytes locator):
+    // LIBNFC_ATS: // Decode ATS according to ISO/IEC 14443-4 (5.2 Answer to select)
+    // LIBNFC_ATS: if (pnai->abtAts[0] & 0x10) { // TA(1) present
+    // LIBNFC_ATS: if (pnai->abtAts[0] & 0x20) { // TB(1) present
+    // LIBNFC_ATS: if (pnai->abtAts[0] & 0x40) { // TC(1) present
+    // LIBNFC_HIST: @brief Locate historical bytes
+    // LIBNFC_HIST: @see ISO/IEC 14443-4 (5.2.7 Historical bytes)
     let mut i = 1;
     let mut y = ats[0] & 0xF0;
     while y != 0 {
@@ -134,6 +141,15 @@ pub fn ats_to_atr(ats: &[u8]) -> Option<Vec<u8, 32>> {
         }
         y = next;
     }
+    // T0's low nibble is the FSCI; libnfc's frame-size table for it (the
+    // bench fixture's T0=0x78 carries FSCI=8 → FSD 256, the ceiling the
+    // activation NTF's ATS cannot exceed):
+    // LIBNFC_ATS: const int iMaxFrameSizes[] = { 16, 24, 32, 40, 48, 64, 96, 128, 256 };
+    // LIBNFC_ATS: iMaxFrameSizes[pnai->abtAts[0] & 0x0F]
+    // LIBNFC_TYPES: uint8_t  abtAts[254]; // Maximal theoretical ATS is FSD-2, FSD=256 for FSDI=8 in RATS
+    // LIBNFC_ATS: if (pnai->szAtsLen > offset) {
+    // LIBNFC_ATS: off += snprintf(dst + off, size - off, "* Historical bytes Tk: ");
+    // LIBNFC_HIST: *pszTk = (szAts - offset);
     let hist = &ats[i..];
     let mut atr = Vec::new();
     let _ = atr.push(0x3B);
