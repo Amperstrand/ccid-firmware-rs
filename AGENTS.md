@@ -1,5 +1,16 @@
 # AGENTS.md — ccid-firmware-rs Project Knowledge Base
 
+## The board
+
+This project runs on the STM32F469I-DISCO, and **the board's facts live once, in the
+BSP** — `Amperstrand/embassy-stm32f469i-disco`, at the tag `v0.3.0` (`2ff1f2a`): its
+pins, the panels and their timing, the known issues, the clock pitfalls, the Renode
+platform, the HIL contract, the camera bench, the evidence ledger. The map of where
+each fact is: [the handbook's board page](https://github.com/Amperstrand/hackathon-tooling/blob/main/docs/handbook/board-stm32f469i-disco.md). What this project uses: the STM32 firmware runs on the sync-HAL BSP `Amperstrand/stm32f469i-disc` (vendored under `vendor/`); the board's facts are the embassy BSP's regardless, and the sync BSP's own `AGENTS.md` points there.
+A fact learned about the board is filed on the BSP first and linked from here. Where
+this file still states board lore, it is this project's own experience of it — the
+canonical text is the BSP's.
+
 ## Project Overview
 
 **ccid-firmware-rs** is a Rust USB CCID (Integrated Circuit(s) Card Interface Device)
