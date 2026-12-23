@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Documentation
+
+- `AGENTS.md` gains "The board": the board's facts live once in the embassy BSP
+  (`v0.3.0`), with the handbook's map of where each fact is — the STM32 firmware
+  runs on the sync BSP here, and the board's facts are the embassy BSP's regardless.
+
 ### Fixed — the display profile draws its idle screen at boot
 
 - `firmware/ccid-firmware/src/main.rs`: the display profile enabled its
