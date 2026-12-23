@@ -21,8 +21,15 @@
 #   PCSCD       — pcscd's daemon constants (pcscd.h.in): poll cadence,
 #                 power-off grace, event timeouts (#141 host contract)
 #
-# All live in git submodules under reference/ (CI checks out with
-# submodules: true; locally run `git submodule update --init` first).
+# Under reference/ (provenance index: reference/README.md) two sources
+# are git submodules — reference/CCID (salsa.debian.org) and
+# reference/osmo-ccid-firmware (gitea.osmocom.org); the rest are
+# quote-only vendored trees, tracked files with pins in their
+# PROVENANCE.md. CI checks out with submodules: false everywhere; the
+# only readers of the submodules are the two spec-quote jobs (ci.yml
+# `specquotes` and spec-quote-drift.yml), which fetch them after
+# checkout, retried — both hosts are third-party. Locally run
+# `git submodule update --init` first.
 #
 # Comment marker syntax in Rust source:
 #   // CCID_SPEC:   <verbatim quote from ccid_proto.h>
