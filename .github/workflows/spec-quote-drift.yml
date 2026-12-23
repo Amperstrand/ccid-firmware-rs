@@ -8,7 +8,9 @@
 #
 # Tool: https://github.com/rustyrussell/greatspectations
 #
-# Spec sources (git submodules — checkout MUST enable submodules):
+# Spec sources: two git submodules, fetched after the checkout by the retried
+# step below — the checkout itself has submodules: false, on purpose:
+# both hosts are third-party and each took this job down once.
 #   CCID_SPEC   — reference/osmo-ccid-firmware/ccid_common/ccid_proto.h
 #   CCID_SERIAL — reference/CCID/src/ccid_serial.c
 #   GEMPC       — reference/CCID/readers/GemPCTwinSerial.txt
