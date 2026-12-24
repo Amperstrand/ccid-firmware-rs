@@ -1816,8 +1816,22 @@ no bench. Stock-take, research and roadmap: issue #632.
   The twin is a PORT: it agreed with the firmware while both were wrong
   (#628, #631). Never conclude firmware behaviour from the twin alone.
 - **The JavaCard card side** (`tests/hardware/host/vjavacard/`): jCardSim
-  running a real applet behind vpcd (weekly `virtual-card.yml`). No GP
-  card manager — every `gp` operation stops at the ISD SELECT.
+  running a real applet behind vpcd (weekly `virtual-card.yml`). With
+  the GP card manager (`--gp bundle=<pkg AID>=<.cap>`, ops #233): SELECT
+  ISD, CPLC, GET STATUS, INSTALL/LOAD/DELETE over SCP02 and SCP03 with
+  C-MAC and the retry counter (`63 Cx`, then `6983` once locked; a plain
+  INSTALL/LOAD/DELETE is `6982`). Key sets 0x11 (SCP02) and 0x21 (SCP03)
+  hold test keys only — this seat is virtual, never a model for a real
+  card. Drive it with GlobalPlatformPro (`gp -l -v`, `--install`,
+  `--delete --force`; `--key-ver` is decimal) or the firmware's own
+  `keystore.javacard.gp` client (proven over SCP03 only: its SCP02 path
+  trips specter-diy PR #61's short card-challenge read). Checks: JUnit
+  under `mvn package`; the pytest file drives `gp` and the firmware
+  client when `SPECTER_DIY_GP` and `VJAVACARD_CAPIMAGE` are set. Known
+  limit: MemoryCard's own commands answer `0003` on jCardSim 2.2.2 (no
+  `ALG_AES_CBC_ISO9797_M2`); the GP lifecycle is what is proven. The
+  bench seat's deployed jar stays the echo-only build until it is
+  rebuilt from this tree.
 - **Real firmware images under emulation**: the STM32F469 ELF now
   ENUMERATES with the production libccid — under Renode 1.17.1 with
   opendm40's `USB.DWC2_OTG` model (MIT, pinned) it serves the running
