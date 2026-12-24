@@ -540,6 +540,9 @@ public final class CardManager {
             byte[] instance = c.aid();
             byte[] privileges = c.vec8();
             byte[] params = c.vecBer();
+            if (c.remaining() == 1 && c.take(1)[0] == 0) {
+                // GlobalPlatformPro closes the data field with one zero byte (its --install, 2026-12-24)
+            }
             c.atEnd();
             if (privileges.length > 3) {
                 throw c.bad();

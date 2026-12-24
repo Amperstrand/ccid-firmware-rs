@@ -103,7 +103,7 @@ public final class CardManagerTest {
         return c.stream();
     }
 
-    /** MemoryCardApplet, when -Dvjavacard.cap names its CAP file (43 load blocks). */
+    /** MemoryCardApplet, when -Dvjavacard.cap names its CAP file (40 load blocks of 255). */
     @TestFactory
     Stream<DynamicTest> memoryCard() throws Exception {
         String cap = System.getProperty("vjavacard.cap");
@@ -112,7 +112,7 @@ public final class CardManagerTest {
                     () -> Assumptions.assumeTrue(false, "-Dvjavacard.cap=<MemoryCardApplet.cap> not given")));
         }
         Checks c = new Checks();
-        endToEnd(c, Files.readAllBytes(Paths.get(cap)), 43, false);
+        endToEnd(c, Files.readAllBytes(Paths.get(cap)), 40, false);
         return c.stream();
     }
 
@@ -473,12 +473,17 @@ public final class CardManagerTest {
         checks.check("INSTALL [for install and make selectable] instantiates the applet with its install buffer", () -> {
             expectSw(host.install(0x0C, h("A000000002"), APPLET, APPLET, new byte[0], h("C900")), 0x6A88); // package not loaded
             expectSw(host.install(0x0C, PKG, h("A00000000102"), APPLET, new byte[0], h("C900")), 0x6A88); // not an applet of it
-            // GlobalPlatformPro's form: no privileges, BER length in front of C9 00
-            expectSw(host.install(0x0C, PKG, APPLET, APPLET, new byte[0], h("C900")), 0x9000);
-            expectSw(host.install(0x0C, PKG, APPLET, APPLET, new byte[0], h("C900")), 0x6A89);
+            // GlobalPlatformPro's form (its --install on the bench, 2026-12-24): three privilege
+            // bytes, the install parameters behind one length byte, one zero byte at the end
+            byte[] gpp = cat(lv(PKG, APPLET, APPLET, new byte[3]), h("02C90000"));
+            expectSw(host.macd(0xE6, 0x0C, 0x00, gpp), 0x9000);
+            if (!backend.calls.contains("install " + hex(APPLET) + " " + hex(APPLET) + " 06A0000000010103" + "00000003C900")) {
+                throw new AssertionError("backend calls: " + backend.calls);
+            }
+            expectSw(host.macd(0xE6, 0x0C, 0x00, gpp), 0x6A89);
             // the specter client's form: its own instance AID, one length byte
             expectSw(host.install(0x0C, PKG, APPLET, h("A00000000102"), new byte[0], h("C900")), 0x9000);
-            if (!backend.calls.contains("install " + hex(APPLET) + " " + hex(APPLET) + " 06A000000001010003" + "C900")) {
+            if (!backend.calls.contains("install " + hex(h("A00000000102")) + " " + hex(APPLET) + " 06A000000001020003C900")) {
                 throw new AssertionError("backend calls: " + backend.calls);
             }
         });
@@ -487,7 +492,8 @@ public final class CardManagerTest {
             expectSw(r, 0x9000);
             expectBytes(Ber.tlv(0xE3, cat(Ber.tlv(0x4F, PKG), Ber.tlv2(0x9F70, new byte[]{1}), Ber.tlv(0xCE, new byte[]{1, 0}))), r.getData());
             r = host.getStatus(0x40, 0x02);
-            byte[] app = Ber.tlv(0xE3, cat(Ber.tlv(0x4F, APPLET), Ber.tlv2(0x9F70, new byte[]{7}), Ber.tlv(0xC5, new byte[0])));
+            // the first instance carries the three empty privilege bytes GlobalPlatformPro sends
+            byte[] app = Ber.tlv(0xE3, cat(Ber.tlv(0x4F, APPLET), Ber.tlv2(0x9F70, new byte[]{7}), Ber.tlv(0xC5, new byte[3])));
             expectBytes(cat(app, Ber.tlv(0xE3, cat(Ber.tlv(0x4F, h("A00000000102")), Ber.tlv2(0x9F70, new byte[]{7}),
                     Ber.tlv(0xC5, new byte[0])))), r.getData());
         });
@@ -826,12 +832,16 @@ public final class CardManagerTest {
     static void endToEnd(Checks c, byte[] capZip, int expectedBlocks, boolean echoes) throws Exception {
         CapBundle bundle = CapBundle.read(capZip);
         String label = echoes ? "TestApplet" : "MemoryCardApplet";
+        // GlobalPlatformPro loads in 255 byte blocks and writes three privilege bytes; the specter
+        // client in 240 byte blocks with one empty privilege length
+        int blockSize = echoes ? 240 : 255;
         Map<String, CapBundle> bundles = new LinkedHashMap<>();
         bundles.put(hex(bundle.packageAid), bundle);
         byte[] image = bundle.image;
         byte[] block = loadBlock(image);
         String applet = bundle.applets.keySet().iterator().next();
         byte[] appletAid = h(applet);
+        byte[] installData = lv(bundle.packageAid, appletAid, appletAid, new byte[echoes ? 0 : 3]);
         System.out.println("end to end, " + label + ": package " + hex(bundle.packageAid) + ", applet " + applet + " = "
                 + bundle.className(appletAid) + ", load image " + image.length + " bytes");
         JavaxSmartCardInterface sim = new JavaxSmartCardInterface();
@@ -843,9 +853,9 @@ public final class CardManagerTest {
             expectSw(host.selectIsd(), 0x9000);
             expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
             expectSw(host.install(0x02, bundle.packageAid, ISD, new byte[0], new byte[0]), 0x9000);
-            int blocks = (block.length + 239) / 240;
+            int blocks = (block.length + blockSize - 1) / blockSize;
             for (int i = 0; i < blocks; i++) {
-                byte[] data = Arrays.copyOfRange(block, i * 240, Math.min(block.length, (i + 1) * 240));
+                byte[] data = Arrays.copyOfRange(block, i * blockSize, Math.min(block.length, (i + 1) * blockSize));
                 expectSw(host.macd(0xE8, i == blocks - 1 ? 0x80 : 0x00, i, data), 0x9000);
             }
             if (blocks != expectedBlocks) {
@@ -853,7 +863,8 @@ public final class CardManagerTest {
             }
         });
         c.check("end to end, " + label + ": INSTALL [for install and make selectable] with C9 00, then SELECT finds the instance", () -> {
-            expectSw(host.install(0x0C, bundle.packageAid, appletAid, appletAid, new byte[0], h("C900")), 0x9000);
+            expectSw(host.macd(0xE6, 0x0C, 0x00, cat(installData, lv(h("C900")), echoes ? new byte[0] : new byte[]{0})),
+                    0x9000);
             expectSw(host.plain(0x00, 0xA4, 0x04, 0x00, appletAid), 0x9000);
             // the instance answers its own commands: TestApplet round-trips; what
             // MemoryCardApplet can do on jCardSim 2.2.2 is the simulator's matter
@@ -886,12 +897,12 @@ public final class CardManagerTest {
         c.check("end to end, " + label + ": the same package loads and installs again", () -> {
             expectSw(host.selectIsd(), 0x9000);
             expectSw(host.install(0x02, bundle.packageAid, ISD, new byte[0], new byte[0]), 0x9000);
-            int blocks = (block.length + 239) / 240;
+            int blocks = (block.length + blockSize - 1) / blockSize;
             for (int i = 0; i < blocks; i++) {
-                byte[] data = Arrays.copyOfRange(block, i * 240, Math.min(block.length, (i + 1) * 240));
+                byte[] data = Arrays.copyOfRange(block, i * blockSize, Math.min(block.length, (i + 1) * blockSize));
                 expectSw(host.macd(0xE8, i == blocks - 1 ? 0x80 : 0x00, i, data), 0x9000);
             }
-            expectSw(host.install(0x0C, bundle.packageAid, appletAid, h("A00000000102"), new byte[0], h("C900")), 0x9000);
+            expectSw(host.install(0x0C, bundle.packageAid, appletAid, h("A00000000102"), new byte[0], h("C900")), 0x9000); // the specter form
             expectSw(host.plain(0x00, 0xA4, 0x04, 0x00, h("A00000000102")), 0x9000);
             expectSw(host.selectIsd(), 0x9000);
             expectSw(host.delete(bundle.packageAid, 0x80), 0x9000);
