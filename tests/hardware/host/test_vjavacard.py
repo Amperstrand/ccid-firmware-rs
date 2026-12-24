@@ -44,9 +44,13 @@ ATR; jcardsim 2.2.2 does not auto-dispatch SELECT — the bridge calls
 sim.selectApplet(AID) itself.
 """
 
+import importlib
+import os
 import shutil
 import subprocess
+import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -232,9 +236,8 @@ def test_select_answers_fci_template_jcre_style():
     Echo mode: the applet answers its self-marked FCI. Real-applet mode:
     SmartPGP answers 6D00 to the re-delivered SELECT INS — the bridge then
     answers for it like a JCRE would (a physical J3R180 returns FCI + 9000),
-    which is what `gp -c` and FCI-checking wallet clients expect. The GP ISD
-    wall is NOT affected: unknown/unregistered AIDs (incl. the ISD AID)
-    still answer 6A82 — see the GP-surface contract tests below.
+    which is what `gp -c` and FCI-checking wallet clients expect.
+    Unknown/unregistered AIDs still answer 6A82.
     """
     answered = 0
     for aid_hex in (ECHO_AID, SMARTPGP_AID):
@@ -263,13 +266,24 @@ _ = shutil.which("java")
 
 
 # ---------------------------------------------------------------------------
-# GP-surface semantics (2026-10-22 lane): jcardsim executes applets but has
-# NO GlobalPlatform card manager / secure channel, so every gp operation that
-# needs an ISD fails on SELECT. These tests PIN that contract so a future
-# harness change that alters it is caught.
+# GP-surface semantics (2026-12-24, ops#233): the bridge carries a
+# GlobalPlatform card manager (ISD A000000151000000, SCP02 keys 0x11, SCP03
+# keys 0x21, three tries). Pinned over PC/SC: the plain wall, and the two
+# clients the charter named — GlobalPlatformPro's `gp` and specter-diy's own
+# keystore.javacard.gp — each skipped when the tool is not on this host.
 # ---------------------------------------------------------------------------
 
 SMARTPGP_AID = "D276000124010304AFAF000000000000"
+CARD_MANAGER_ISD = "A000000151000000"
+GP = shutil.which("gp")
+GP_SCP02_KEYS = (
+    "--key-ver", "17",
+    "--key-enc", "101112131415161718191A1B1C1D1E1F",
+    "--key-mac", "202122232425262728292A2B2C2D2E2F",
+    "--key-dek", "404142434445464748494A4B4C4D4E4F",
+)
+SPECTER_DIY_GP = os.environ.get("SPECTER_DIY_GP", "")  # <specter-diy>/src/keystore/javacard/gp
+CAP_IMAGE = os.environ.get("VJAVACARD_CAPIMAGE", "")  # a load image, as tools/gp/capimage.py writes it
 
 
 def _run_gp(*args):
@@ -289,28 +303,98 @@ def _select_sw(aid_hex):
         conn.disconnect()
 
 
-def test_gp_list_fails_isd_select_no_card_manager():
-    """gp --list: jcardsim has no GP card manager — the ISD SELECT cannot succeed.
-
-    The exact SW of the first (empty-AID) SELECT probe is mode-dependent:
-    6A82 with nothing selected (echo mode), 6D00 when an applet is currently
-    selected (real-applet mode) — what is pinned is that gp cannot establish
-    an ISD and aborts.
-    """
-    if shutil.which("gp") is None:
+def test_gp_lists_the_card_manager():
+    """gp -l: SELECT ISD, INITIALIZE UPDATE, EXTERNAL AUTHENTICATE over SCP02,
+    then the MAC'd GET STATUS — with the oracle's own card-cryptogram check."""
+    if GP is None:
         pytest.skip("gp (GlobalPlatformPro) not installed")
-    p = _run_gp("-l", "-v", "-d")
-    assert p.returncode != 0
-    assert "Could not SELECT" in p.stdout + p.stderr
+    p = _run_gp("-l", "-v", "-d", *GP_SCP02_KEYS)
+    out = p.stdout + p.stderr
+    assert p.returncode == 0, out
+    assert "ISD: " + CARD_MANAGER_ISD in p.stdout
+    assert "Verified card cryptogram" in out
 
 
-def test_gp_install_fails_no_secure_channel():
-    """gp --install of a CAP: same wall — no ISD to INSTALL for load against."""
-    if shutil.which("gp") is None:
-        pytest.skip("gp (GlobalPlatformPro) not installed")
-    p = _run_gp("--install", "whatever.cap", "--bs", "200", "-v", "-d")
-    assert p.returncode != 0
-    assert "Could not SELECT" in p.stdout + p.stderr
+def test_plain_install_needs_a_secure_channel():
+    """A plain INSTALL [for load] to the selected card manager: 69 82."""
+    conn = _connect()
+    try:
+        isd = bytes.fromhex(CARD_MANAGER_ISD)
+        data, s1, s2 = conn.transmit([0x00, 0xA4, 0x04, 0x00, len(isd)] + list(isd) + [0x00])
+        assert (s1, s2) == (0x90, 0x00)
+        assert bytes(data).startswith(b"\x6f")  # the card manager's FCI
+        body = bytes([5]) + bytes.fromhex("A000000001") + bytes([8]) + isd + bytes(3)
+        _, s1, s2 = conn.transmit([0x80, 0xE6, 0x02, 0x00, len(body)] + list(body) + [0x00])
+        assert (s1, s2) == (0x69, 0x82)
+    finally:
+        conn.disconnect()
+
+
+def _firmware_manager():
+    """The firmware's gp package alone: its package __init__ pulls in hardware."""
+    from Crypto.Cipher import AES
+
+    gp_dir = Path(SPECTER_DIY_GP)
+    for name, path in (
+        ("keystore", gp_dir.parents[1]),
+        ("keystore.javacard", gp_dir.parent),
+        ("keystore.javacard.gp", gp_dir),
+    ):
+        mod = sys.modules.get(name)
+        if mod is None:
+            mod = types.ModuleType(name)
+            sys.modules[name] = mod
+        mod.__path__ = [str(path)]
+
+    class BlockCipher:
+        def __init__(self, key, mode, iv=None):
+            self._c = AES.new(key, AES.MODE_ECB) if mode == 1 else AES.new(key, AES.MODE_CBC, iv)
+
+        def encrypt(self, data):
+            return self._c.encrypt(data)
+
+    if "ucryptolib" not in sys.modules:
+        ucryptolib = types.ModuleType("ucryptolib")
+        ucryptolib.aes = BlockCipher
+        sys.modules["ucryptolib"] = ucryptolib
+    return importlib.import_module("keystore.javacard.gp.manager")
+
+
+def test_firmware_client_installs_and_deletes():
+    """The firmware's client (specter-diy keystore.javacard.gp, unmodified):
+    its own SCP03 session, then one package installed, listed, deleted."""
+    if not (SPECTER_DIY_GP and CAP_IMAGE):
+        pytest.skip("SPECTER_DIY_GP and VJAVACARD_CAPIMAGE not set")
+    pytest.importorskip("Crypto.Cipher.AES")  # pycryptodome, behind the firmware's ucryptolib.aes
+    manager = _firmware_manager()
+
+    class Conn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def transmit(self, data):
+            return self._conn.transmit(list(data))
+
+    conn = _connect()
+    try:
+        m = manager.GPManager(Conn(conn), challenge_bytes=os.urandom)
+        card = m.open({
+            "registry_key": "53494D30/3031",
+            "scp": 3,
+            "key_version": 0x21,
+            "keys": {
+                "enc": bytes.fromhex("000102030405060708090A0B0C0D0E0F"),
+                "mac": bytes.fromhex("101112131415161718191A1B1C1D1E1F"),
+            },
+        })
+        result = card.install(Path(CAP_IMAGE).read_bytes(), sd_aid=manager.ISD_AID)
+        instance = bytes.fromhex(result["instance_aid"])
+        assert [e["aid"] for e in card.status()["apps"]] == [instance]
+        assert card.delete(bytes.fromhex(result["package_aid"]), related=True)
+        assert card.status()["apps"] == []
+        assert card.status()["load_files"] == []
+    finally:
+        conn.disconnect()
 
 
 # ---------------------------------------------------------------------------
