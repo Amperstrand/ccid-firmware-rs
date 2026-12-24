@@ -1,6 +1,7 @@
 package org.amperstrand.gp;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
@@ -13,10 +14,15 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.zip.ZipEntry;
+import java.util.stream.Stream;
 import java.util.zip.ZipOutputStream;
 
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.TestFactory;
 
 import com.licel.jcardsim.io.JavaxSmartCardInterface;
 
@@ -28,13 +34,13 @@ import javacard.framework.AID;
  * the refusals. Run it with:
  *
  * <pre>
- * java -cp target/classes:target/test-classes:&lt;jcardsim jar&gt; org.amperstrand.gp.CardManagerSelfCheck [--cap applet.cap]
+ * java -cp target/classes:target/test-classes:&lt;jcardsim jar&gt; org.amperstrand.gp.CardManagerTest [--cap applet.cap]
  * </pre>
  *
  * With {@code --cap} the last part loads, installs, talks to, and deletes
  * the real applet of that CAP file through jCardSim.
  */
-public final class CardManagerSelfCheck {
+public final class CardManagerTest {
     static final byte[] ISD = h("A000000151000000");
     static final byte[] PKG = h("A000000001");
     static final byte[] APPLET = h("A00000000101");
@@ -45,41 +51,77 @@ public final class CardManagerSelfCheck {
     static final byte[] CH8 = h("0011223344556677");
     static final byte[] CH16 = h("00112233445566778899AABBCCDDEEFF");
 
-    public static void main(String[] args) throws Exception {
-        List<String> failures = new ArrayList<>(CryptoKat.run());
-        if (failures.isEmpty()) {
-            System.out.println("PASS crypto known-answer tests (SCP02, SCP03, AES-CMAC, DES)");
-        }
-        check(failures, "card manager protocol (in-process, scripted off-card entity)", () -> protocol(failures));
-        String cap = null;
-        for (int i = 0; i + 1 < args.length; i++) {
-            if ("--cap".equals(args[i])) {
-                cap = args[i + 1];
-            }
-        }
-        if (cap != null) {
-            final String capFile = cap;
-            check(failures, "end to end through jCardSim", () -> endToEnd(failures, capFile));
-        }
-        for (String f : failures) {
-            System.out.println("FAIL " + f);
-        }
-        System.out.println(failures.isEmpty() ? "CardManagerSelfCheck: ALL PASS"
-                : "CardManagerSelfCheck: " + failures.size() + " FAILED");
-        System.exit(failures.isEmpty() ? 0 : 1);
-    }
-
+    /** One scripted check: what it does. */
     interface Body {
         void run() throws Exception;
     }
 
-    static void check(List<String> failures, String name, Body body) {
-        try {
-            body.run();
-            System.out.println("PASS " + name);
-        } catch (Throwable e) {
-            failures.add(name + ": " + e.getMessage() + (Host.last.isEmpty() ? "" : " (last command " + Host.last + ")"));
+    /** The checks of one flow, in the order the script means them to run. */
+    static final class Checks {
+        private final List<DynamicTest> tests = new ArrayList<>();
+
+        void check(String name, Body body) {
+            tests.add(DynamicTest.dynamicTest(name, () -> {
+                try {
+                    body.run();
+                } catch (AssertionError e) {
+                    throw new AssertionError(e.getMessage() + where(), e);
+                } catch (Exception e) {
+                    throw new IllegalStateException(String.valueOf(e.getMessage()) + where(), e);
+                }
+            }));
         }
+
+        void expect(String name, Body body) {
+            check(name, body);
+        }
+
+        void eq(String name, String expectedHex, byte[] actual) {
+            check(name, () -> expectBytes(Ber.unhex(expectedHex), actual));
+        }
+
+        Stream<DynamicTest> stream() {
+            return tests.stream();
+        }
+
+        private static String where() {
+            return Host.last.isEmpty() ? "" : " (last command " + Host.last + ")";
+        }
+    }
+
+    @TestFactory
+    Stream<DynamicTest> knownAnswers() throws Exception {
+        Checks c = new Checks();
+        CryptoKat.knownAnswers(c);
+        return c.stream();
+    }
+
+    @TestFactory
+    Stream<DynamicTest> protocol() throws Exception {
+        Checks c = new Checks();
+        protocol(c);
+        return c.stream();
+    }
+
+    /** MemoryCardApplet, when -Dvjavacard.cap names its CAP file (43 load blocks). */
+    @TestFactory
+    Stream<DynamicTest> memoryCard() throws Exception {
+        String cap = System.getProperty("vjavacard.cap");
+        if (cap == null) {
+            return Stream.of(DynamicTest.dynamicTest("end to end, MemoryCardApplet: load, install, select, delete",
+                    () -> Assumptions.assumeTrue(false, "-Dvjavacard.cap=<MemoryCardApplet.cap> not given")));
+        }
+        Checks c = new Checks();
+        endToEnd(c, Files.readAllBytes(Paths.get(cap)), 43, false);
+        return c.stream();
+    }
+
+    /** {@link TestApplet} in a CAP file built in memory: the same life cycle without any file. */
+    @TestFactory
+    Stream<DynamicTest> testApplet() throws Exception {
+        Checks c = new Checks();
+        endToEnd(c, testAppletCapFile(), 1, true);
+        return c.stream();
     }
 
     static void expectSw(ResponseAPDU r, int sw) {
@@ -159,6 +201,7 @@ public final class CardManagerSelfCheck {
         byte[] sMac;
         byte[] chain;
         byte[] lastChain;
+        byte[] scp02Card;
         byte[] hostChallenge;
         byte[] cardChallenge;
 
@@ -224,7 +267,9 @@ public final class CardManagerSelfCheck {
                 sEnc = GpCrypto.scp02Derive(enc, 0x01, 0x82, seq);
                 sMac = GpCrypto.scp02Derive(mac, 0x01, 0x01, seq);
                 chain = new byte[8];
-                expectBytes(GpCrypto.fullMac(cat(hostChallenge, cardChallenge), sEnc, new byte[8]), cardCrypto);
+                // as GlobalPlatformPro reads it: the card challenge is the sequence counter too
+                scp02Card = cat(seq, cardChallenge);
+                expectBytes(SecureChannel.scp02CardCryptogram(sEnc, hostChallenge, scp02Card), cardCrypto);
             } else {
                 if ((d[12] & 0xFF) != (n == 16 ? 0x01 : 0x00)) {
                     throw new AssertionError("i is not the challenge size in use: " + hex(d));
@@ -242,7 +287,7 @@ public final class CardManagerSelfCheck {
 
         byte[] hostCryptogram() {
             if (scp == 2) {
-                return GpCrypto.fullMac(cat(cardChallenge, hostChallenge), sEnc, new byte[8]);
+                return GpCrypto.fullMac(cat(scp02Card, hostChallenge), sEnc, new byte[8]);
             }
             return GpCrypto.scp03Kdf(sMac, 0x01, cat(hostChallenge, cardChallenge), cardChallenge.length * 8);
         }
@@ -309,13 +354,13 @@ public final class CardManagerSelfCheck {
         return Ber.tlv(0xE3, cat(Ber.tlv(0x4F, ISD), Ber.tlv2(0x9F70, new byte[]{7})));
     }
 
-    static void protocol(List<String> failures) throws Exception {
+    static void protocol(Checks checks) throws Exception {
         CardManagerConfig cfg = CardManagerConfig.defaults();
         FakeBackend backend = new FakeBackend();
         CardManager cm = new CardManager(cfg, backend, noApplets(), fixedRandom());
         Host host = new Host(cm);
 
-        check(failures, "SELECT by an empty name answers the card manager FCI", () -> {
+        checks.check("SELECT by an empty name answers the card manager FCI", () -> {
             ResponseAPDU r = host.selectIsd();
             expectSw(r, 0x9000);
             expectBytes(Ber.tlv(0x6F, cat(Ber.tlv(0x84, ISD), Ber.tlv(0xA5, Ber.tlv(0x73, cm.recognitionData())))),
@@ -325,11 +370,11 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("FCI " + hex(r.getData()));
             }
         });
-        check(failures, "SELECT by the card manager AID (specter form, case 3 short) answers the same FCI", () -> {
+        checks.check("SELECT by the card manager AID (specter form, case 3 short) answers the same FCI", () -> {
             expectSw(host.selectIsd(), 0x9000);
             expectBytes(host.selectIsd().getData(), host.plain(0x00, 0xA4, 0x04, 0x00, ISD).getData());
         });
-        check(failures, "GET DATA CPLC answers the synthesised 9F7F object", () -> {
+        checks.check("GET DATA CPLC answers the synthesised 9F7F object", () -> {
             ResponseAPDU r = host.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]);
             expectSw(r, 0x9000);
             expectBytes(Ber.tlv2(0x9F7F, cfg.cplc), r.getData());
@@ -337,14 +382,14 @@ public final class CardManagerSelfCheck {
             expectBytes(h("53494D303031"), Arrays.copyOfRange(r.getData(), 15, 21));
             expectBytes(r.getData(), host.plain(0x00, 0xCA, 0x9F, 0x7F, new byte[0]).getData());
         });
-        check(failures, "GET DATA 0066 answers the card recognition data", () -> {
+        checks.check("GET DATA 0066 answers the card recognition data", () -> {
             ResponseAPDU r = host.plain(0x80, 0xCA, 0x00, 0x66, new byte[0]);
             expectSw(r, 0x9000);
             expectBytes(Ber.tlv(0x66, Ber.tlv(0x73, cm.recognitionData())), r.getData());
         });
-        check(failures, "GET DATA of something the card does not have is 6A88", () ->
+        checks.check("GET DATA of something the card does not have is 6A88", () ->
                 expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7E, new byte[0]), 0x6A88));
-        check(failures, "before any authentication: plain GET STATUS lists the ISD alone", () -> {
+        checks.check("before any authentication: plain GET STATUS lists the ISD alone", () -> {
             ResponseAPDU r = host.plain(0x80, 0xF2, 0x80, 0x02, h("4F00"));
             expectSw(r, 0x9000);
             expectBytes(isdEntry(), r.getData());
@@ -352,26 +397,26 @@ public final class CardManagerSelfCheck {
             expectSw(r, 0x9000);
             expectBytes(new byte[0], r.getData());
         });
-        check(failures, "INSTALL, LOAD and DELETE are refused outside a secure channel (6982)", () -> {
+        checks.check("INSTALL, LOAD and DELETE are refused outside a secure channel (6982)", () -> {
             expectSw(host.plain(0x80, 0xE6, 0x02, 0x00, lv(PKG, ISD, new byte[]{0}, new byte[]{0})), 0x6982);
             expectSw(host.plain(0x80, 0xE8, 0x80, 0x00, loadBlock(testImage(PKG, APPLET))), 0x6982);
             expectSw(host.plain(0x80, 0xE4, 0x00, 0x80, Ber.tlv(0x4F, PKG)), 0x6982);
         });
-        check(failures, "INITIALIZE UPDATE with an unknown key version is 6A88", () ->
+        checks.check("INITIALIZE UPDATE with an unknown key version is 6A88", () ->
                 expectSw(host.plain(0x80, 0x50, 0x7F, 0x00, CH8), 0x6A88));
-        check(failures, "INITIALIZE UPDATE with a challenge of the wrong length is 6700", () -> {
+        checks.check("INITIALIZE UPDATE with a challenge of the wrong length is 6700", () -> {
             expectSw(host.plain(0x80, 0x50, 0x11, 0x00, h("00112233")), 0x6700);
             expectSw(host.plain(0x80, 0x50, 0x11, 0x00, CH16), 0x6700); // SCP02 is S8 only
             expectSw(host.plain(0x80, 0x50, 0x21, 0x00, h("00112233")), 0x6700);
         });
-        check(failures, "INITIALIZE UPDATE does not spend a retry", () -> {
+        checks.check("INITIALIZE UPDATE does not spend a retry", () -> {
             expectSw(host.plain(0x80, 0x50, 0x11, 0x00, CH8), 0x9000);
             expectSw(host.plain(0x80, 0x50, 0x11, 0x00, CH8), 0x9000);
             if (cm.retriesLeft() != 3) {
                 throw new AssertionError("retries left " + cm.retriesLeft());
             }
         });
-        check(failures, "EXTERNAL AUTHENTICATE without a preceding INITIALIZE UPDATE is 6986", () -> {
+        checks.check("EXTERNAL AUTHENTICATE without a preceding INITIALIZE UPDATE is 6986", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h1 = new Host(m);
             expectSw(h1.selectIsd(), 0x9000);
@@ -380,27 +425,27 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("retries left " + m.retriesLeft());
             }
         });
-        check(failures, "a MAC'd command without a secure channel is 6982", () ->
+        checks.check("a MAC'd command without a secure channel is 6982", () ->
                 expectSw(host.plain(0x84, 0xF2, 0x80, 0x02, h("4F000000000000000000000000000000")), 0x6982));
-        check(failures, "a command the card manager does not have is 6D00", () ->
+        checks.check("a command the card manager does not have is 6D00", () ->
                 expectSw(host.plain(0x80, 0xC0, 0x00, 0x00, new byte[0]), 0x6D00));
 
-        check(failures, "SCP02: INITIALIZE UPDATE and EXTERNAL AUTHENTICATE open the channel", () -> {
+        checks.check("SCP02: INITIALIZE UPDATE and EXTERNAL AUTHENTICATE open the channel", () -> {
             ResponseAPDU r = host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02);
             expectSw(r, 0x9000);
             if (!cm.hasSecureChannel()) {
                 throw new AssertionError("no secure channel");
             }
         });
-        check(failures, "SCP02: GET STATUS comes MAC'd and chained", () -> {
+        checks.check("SCP02: GET STATUS comes MAC'd and chained", () -> {
             expectSw(host.getStatus(0x80, 0x02), 0x9000);
             expectSw(host.getStatus(0x80, 0x02), 0x9000);
         });
-        check(failures, "with the channel open a plain GET STATUS is refused (6982), the CPLC still reads", () -> {
+        checks.check("with the channel open a plain GET STATUS is refused (6982), the CPLC still reads", () -> {
             expectSw(host.plain(0x80, 0xF2, 0x80, 0x02, h("4F00")), 0x6982);
             expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x9000);
         });
-        check(failures, "a MAC that does not verify is refused (6982) and does not spend a retry", () -> {
+        checks.check("a MAC that does not verify is refused (6982) and does not spend a retry", () -> {
             int before = cm.retriesLeft();
             byte[] good = host.hostCryptogram();
             byte[] header = {(byte) 0x84, (byte) 0xF2, (byte) 0x80, 0x02, 0x0A};
@@ -415,7 +460,7 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("a bad MAC spent a retry");
             }
         });
-        check(failures, "INSTALL [for load] then LOAD: the package is in the registry", () -> {
+        checks.check("INSTALL [for load] then LOAD: the package is in the registry", () -> {
             expectSw(host.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000);
             expectSw(host.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x6A89); // already being loaded
             expectSw(host.macd(0xE8, 0x00, 0x01, loadBlock(testImage(PKG, APPLET))), 0x6A86); // wrong block number
@@ -425,7 +470,7 @@ public final class CardManagerSelfCheck {
             expectBytes(host.getStatus(0x10, 0x02).getData(), host.getStatus(0x20, 0x02).getData()); // modules fold into the load file
             expectSw(host.macd(0xE8, 0x80, 0x01, new byte[0]), 0x6A86); // no empty final block
         });
-        check(failures, "INSTALL [for install and make selectable] instantiates the applet with its install buffer", () -> {
+        checks.check("INSTALL [for install and make selectable] instantiates the applet with its install buffer", () -> {
             expectSw(host.install(0x0C, h("A000000002"), APPLET, APPLET, new byte[0], h("C900")), 0x6A88); // package not loaded
             expectSw(host.install(0x0C, PKG, h("A00000000102"), APPLET, new byte[0], h("C900")), 0x6A88); // not an applet of it
             // GlobalPlatformPro's form: no privileges, BER length in front of C9 00
@@ -437,7 +482,7 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("backend calls: " + backend.calls);
             }
         });
-        check(failures, "GET STATUS lists the load file and the instances", () -> {
+        checks.check("GET STATUS lists the load file and the instances", () -> {
             ResponseAPDU r = host.getStatus(0x20, 0x02);
             expectSw(r, 0x9000);
             expectBytes(Ber.tlv(0xE3, cat(Ber.tlv(0x4F, PKG), Ber.tlv2(0x9F70, new byte[]{1}), Ber.tlv(0xCE, new byte[]{1, 0}))), r.getData());
@@ -446,7 +491,7 @@ public final class CardManagerSelfCheck {
             expectBytes(cat(app, Ber.tlv(0xE3, cat(Ber.tlv(0x4F, h("A00000000102")), Ber.tlv2(0x9F70, new byte[]{7}),
                     Ber.tlv(0xC5, new byte[0])))), r.getData());
         });
-        check(failures, "DELETE: an instance goes, a load file with instances on it needs 80 in P2", () -> {
+        checks.check("DELETE: an instance goes, a load file with instances on it needs 80 in P2", () -> {
             expectSw(host.delete(PKG, 0x00), 0x6985);
             expectSw(host.delete(h("A00000000102"), 0x80), 0x9000);
             expectSw(host.delete(PKG, 0x80), 0x9000);
@@ -458,16 +503,16 @@ public final class CardManagerSelfCheck {
             expectBytes(new byte[0], host.getStatus(0x40, 0x02).getData());
             expectBytes(new byte[0], host.getStatus(0x20, 0x02).getData());
         });
-        check(failures, "a load file whose Header names another package is refused (6A80)", () -> {
+        checks.check("a load file whose Header names another package is refused (6A80)", () -> {
             expectSw(host.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000);
             expectSw(host.macd(0xE8, 0x80, 0x00, loadBlock(testImage(h("A000000009"), APPLET))), 0x6A80);
             expectSw(host.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000); // the refused LOAD is over
         });
-        check(failures, "a new INITIALIZE UPDATE ends the open channel", () -> {
+        checks.check("a new INITIALIZE UPDATE ends the open channel", () -> {
             expectSw(host.plain(0x80, 0x50, 0x11, 0x00, CH8), 0x9000);
             expectSw(host.getStatus(0x80, 0x02), 0x6982);
         });
-        check(failures, "a wrong cryptogram spends a retry: 63 02, 63 01, then the card manager locks (69 83)", () -> {
+        checks.check("a wrong cryptogram spends a retry: 63 02, 63 01, then the card manager locks (69 83)", () -> {
             CardManagerConfig c = CardManagerConfig.defaults();
             CardManager m = new CardManager(c, new FakeBackend(), noApplets(), fixedRandom());
             Host wrong = new Host(m);
@@ -489,7 +534,7 @@ public final class CardManagerSelfCheck {
             expectSw(wrong.plain(0x80, 0x50, 0x21, 0x00, CH8), 0x6983); // every key set
             expectSw(wrong.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x9000); // the zero-risk read still answers
         });
-        check(failures, "an EXTERNAL AUTHENTICATE whose MAC does not verify spends a retry too", () -> {
+        checks.check("an EXTERNAL AUTHENTICATE whose MAC does not verify spends a retry too", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h2 = new Host(m);
             expectSw(h2.selectIsd(), 0x9000);
@@ -500,7 +545,7 @@ public final class CardManagerSelfCheck {
             calc[7] ^= 1;
             expectSw(m.process(new CommandAPDU(0x84, 0x82, 0x01, 0x00, cat(cryptogram, calc))), 0x6302);
         });
-        check(failures, "a good authentication puts the retries back", () -> {
+        checks.check("a good authentication puts the retries back", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h2 = new Host(m);
             expectSw(h2.selectIsd(), 0x9000);
@@ -515,7 +560,7 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("retries left " + m.retriesLeft());
             }
         });
-        check(failures, "SCP03: an 8-byte challenge, 8-byte cryptograms and MACs", () -> {
+        checks.check("SCP03: an 8-byte challenge, 8-byte cryptograms and MACs", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h3 = new Host(m);
             expectSw(h3.selectIsd(), 0x9000);
@@ -528,7 +573,7 @@ public final class CardManagerSelfCheck {
             expectSw(h3.macd(0xE8, 0x80, 0x00, loadBlock(testImage(PKG, APPLET))), 0x9000);
             expectBytes(h("8899AABBCCDDEEFF"), h3.cardChallenge); // unchanged by the commands in between
         });
-        check(failures, "SCP03: S16, 16-byte challenges and cryptograms; 16-byte and 8-byte MACs both verify", () -> {
+        checks.check("SCP03: S16, 16-byte challenges and cryptograms; 16-byte and 8-byte MACs both verify", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h3 = new Host(m);
             expectSw(h3.selectIsd(), 0x9000);
@@ -539,7 +584,7 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("card challenge " + hex(h3.cardChallenge));
             }
         });
-        check(failures, "key version 00 asks for the first available key set", () -> {
+        checks.check("key version 00 asks for the first available key set", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h4 = new Host(m);
             expectSw(h4.selectIsd(), 0x9000);
@@ -554,7 +599,7 @@ public final class CardManagerSelfCheck {
             expectSw(h4.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
             expectSw(h4.externalAuthenticate(), 0x9000);
         });
-        check(failures, "the specification's EXTERNAL AUTHENTICATE form (level in P2) is taken as well", () -> {
+        checks.check("the specification's EXTERNAL AUTHENTICATE form (level in P2) is taken as well", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h5 = new Host(m);
             expectSw(h5.selectIsd(), 0x9000);
@@ -575,7 +620,7 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("retries left " + m.retriesLeft());
             }
         });
-        check(failures, "the end of the card session ends the channel; what the card holds stays", () -> {
+        checks.check("the end of the card session ends the channel; what the card holds stays", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h6 = new Host(m);
             expectSw(h6.selectIsd(), 0x9000);
@@ -597,7 +642,7 @@ public final class CardManagerSelfCheck {
                 throw new AssertionError("registry " + m.registry());
             }
         });
-        check(failures, "SELECT of an applet hands the card over to it", () -> {
+        checks.check("SELECT of an applet hands the card over to it", () -> {
             int before = routed[0];
             expectSw(host.plain(0x00, 0xA4, 0x04, 0x00, APPLET), 0x6A82);
             expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x6D00);
@@ -607,7 +652,7 @@ public final class CardManagerSelfCheck {
             expectSw(host.selectIsd(), 0x9000);
             expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x9000);
         });
-        check(failures, "GET STATUS in blocks: 63 10 until the last block, P2 bit 0 asks for the next", () -> {
+        checks.check("GET STATUS in blocks: 63 10 until the last block, P2 bit 0 asks for the next", () -> {
             CardManagerConfig c = CardManagerConfig.defaults();
             c.statusBlockSize = 8;
             CardManager m = new CardManager(c, new FakeBackend(), noApplets(), fixedRandom());
@@ -622,7 +667,7 @@ public final class CardManagerSelfCheck {
             expectSw(h7.plain(0x80, 0xF2, 0x80, 0x03, h("4F00")), 0x6A86); // nothing left
             expectSw(h7.plain(0x80, 0xF2, 0x40, 0x03, h("4F00")), 0x6A86); // continuation of what?
         });
-        check(failures, "a load file over the limit is 6A84", () -> {
+        checks.check("a load file over the limit is 6A84", () -> {
             CardManagerConfig c = CardManagerConfig.defaults();
             c.maxLoadSize = 16;
             CardManager m = new CardManager(c, new FakeBackend(), noApplets(), fixedRandom());
@@ -632,7 +677,7 @@ public final class CardManagerSelfCheck {
             expectSw(h8.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000);
             expectSw(h8.macd(0xE8, 0x80, 0x00, loadBlock(testImage(PKG, APPLET))), 0x6A84);
         });
-        check(failures, "configuration flags", () -> {
+        checks.check("configuration flags", () -> {
             CardManagerConfig c = CardManagerConfig.fromFlags(CardManagerConfig.defaults(), Arrays.asList(
                     "isd=A000000003000000,A000000151000000", "keys=3:0x22:000102030405060708090A0B0C0D0E0F:101112131415161718191A1B1C1D1E1F",
                     "retries=1", "challenge=16", "statusblock=4", "cplc=" + CardManagerConfig.DEFAULT_CPLC));
@@ -650,7 +695,7 @@ public final class CardManagerSelfCheck {
                 }
             }
         });
-        check(failures, "a CAP file (ZIP) becomes a load image and its AID to class map", () -> {
+        checks.check("a CAP file (ZIP) becomes a load image and its AID to class map", () -> {
             byte[] zip = testCapFile(PKG, APPLET);
             CapBundle bundle = CapBundle.read(zip);
             // load-file order, Descriptor left out
@@ -720,6 +765,35 @@ public final class CardManagerSelfCheck {
     }
 
     /** The applet path of the bridge, on jCardSim: select, then transmit. */
+    static void capComponent(ZipOutputStream zip, String name, int tag, byte[] body) throws Exception {
+        zip.putNextEntry(new ZipEntry("toys/javacard/" + name));
+        zip.write(component(tag, body));
+        zip.closeEntry();
+    }
+
+    /** TestApplet as ant-javacard would file it: components, an applet.xml, the class. */
+    static byte[] testAppletCapFile() throws Exception {
+        String name = "org/amperstrand/gp/TestApplet";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            capComponent(zip, "Header.cap", 1, headerBody(PKG));
+            capComponent(zip, "Directory.cap", 2, new byte[31]);
+            capComponent(zip, "Class.cap", 6, new byte[]{0, 1});
+            capComponent(zip, "Method.cap", 7, new byte[]{0, 1, 0});
+            capComponent(zip, "Applet.cap", 3, appletBody(APPLET));
+            zip.putNextEntry(new ZipEntry("APPLET-INF/applet.xml"));
+            zip.write(("<applet-app><applet><applet-class>org.amperstrand.gp.TestApplet</applet-class>"
+                    + "<applet-AID>//aid/A000000001/01</applet-AID></applet></applet-app>").getBytes("UTF-8"));
+            zip.closeEntry();
+            try (InputStream in = CardManagerTest.class.getResourceAsStream("/" + name + ".class")) {
+                zip.putNextEntry(new ZipEntry("APPLET-INF/classes/" + name + ".class"));
+                zip.write(in.readAllBytes());
+            }
+            zip.closeEntry();
+        }
+        return out.toByteArray();
+    }
+
     static CardManager.AppletRouter jcsRouter(JavaxSmartCardInterface sim) {
         return new CardManager.AppletRouter() {
             boolean selected;
@@ -749,22 +823,23 @@ public final class CardManagerSelfCheck {
     }
 
     /** The real thing: the applet of a CAP file, loaded, installed, used, deleted, on jCardSim. */
-    static void endToEnd(List<String> failures, String capPath) throws Exception {
-        CapBundle bundle = CapBundle.read(Files.readAllBytes(Paths.get(capPath)));
+    static void endToEnd(Checks c, byte[] capZip, int expectedBlocks, boolean echoes) throws Exception {
+        CapBundle bundle = CapBundle.read(capZip);
+        String label = echoes ? "TestApplet" : "MemoryCardApplet";
         Map<String, CapBundle> bundles = new LinkedHashMap<>();
         bundles.put(hex(bundle.packageAid), bundle);
         byte[] image = bundle.image;
         byte[] block = loadBlock(image);
         String applet = bundle.applets.keySet().iterator().next();
         byte[] appletAid = h(applet);
-        System.out.println("end to end: package " + hex(bundle.packageAid) + ", applet " + applet + " = "
+        System.out.println("end to end, " + label + ": package " + hex(bundle.packageAid) + ", applet " + applet + " = "
                 + bundle.className(appletAid) + ", load image " + image.length + " bytes");
         JavaxSmartCardInterface sim = new JavaxSmartCardInterface();
         CardManager cm = new CardManager(CardManagerConfig.defaults(), new JcsExecutionBackend(sim, bundles, System.out),
                 jcsRouter(sim), new SecureRandom());
         Host host = new Host(cm);
 
-        check(failures, "end to end: authenticate, INSTALL for load, LOAD in 240-byte blocks", () -> {
+        c.check("end to end, " + label + ": authenticate, INSTALL for load, LOAD in 240-byte blocks", () -> {
             expectSw(host.selectIsd(), 0x9000);
             expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
             expectSw(host.install(0x02, bundle.packageAid, ISD, new byte[0], new byte[0]), 0x9000);
@@ -773,19 +848,25 @@ public final class CardManagerSelfCheck {
                 byte[] data = Arrays.copyOfRange(block, i * 240, Math.min(block.length, (i + 1) * 240));
                 expectSw(host.macd(0xE8, i == blocks - 1 ? 0x80 : 0x00, i, data), 0x9000);
             }
-            if (blocks != 43) {
+            if (blocks != expectedBlocks) {
                 throw new AssertionError("blocks " + blocks);
             }
         });
-        check(failures, "end to end: INSTALL [for install and make selectable] with C9 00, then SELECT finds the instance", () -> {
+        c.check("end to end, " + label + ": INSTALL [for install and make selectable] with C9 00, then SELECT finds the instance", () -> {
             expectSw(host.install(0x0C, bundle.packageAid, appletAid, appletAid, new byte[0], h("C900")), 0x9000);
             expectSw(host.plain(0x00, 0xA4, 0x04, 0x00, appletAid), 0x9000);
-            // a command of the applet's own reaches the applet (what it can do on
-            // jCardSim 2.2.2 is the simulator's matter, not the card manager's)
-            ResponseAPDU r = host.plain(0x00, 0xB2, 0x00, 0x00, new byte[0]);
-            System.out.println("end to end: the installed applet answers its GET PUBLIC KEY with " + hex(r.getBytes()));
+            // the instance answers its own commands: TestApplet round-trips; what
+            // MemoryCardApplet can do on jCardSim 2.2.2 is the simulator's matter
+            if (echoes) {
+                ResponseAPDU r = host.plain(0x00, 0x40, 0x00, 0x00, h("010203"));
+                expectSw(r, 0x9000);
+                expectBytes(h("010203"), r.getData());
+            } else {
+                System.out.println("MemoryCardApplet answers its GET PUBLIC KEY with "
+                        + hex(host.plain(0x00, 0xB2, 0x00, 0x00, new byte[0]).getBytes()));
+            }
         });
-        check(failures, "end to end: GET STATUS lists the instance; DELETE takes it and the package off", () -> {
+        c.check("end to end, " + label + ": GET STATUS lists the instance; DELETE takes it and the package off", () -> {
             expectSw(host.selectIsd(), 0x9000);
             ResponseAPDU r = host.getStatus(0x40, 0x02);
             expectSw(r, 0x9000);
@@ -802,7 +883,7 @@ public final class CardManagerSelfCheck {
             expectSw(host.selectIsd(), 0x9000);
             expectBytes(new byte[0], host.getStatus(0x20, 0x02).getData());
         });
-        check(failures, "end to end: the same package loads and installs again", () -> {
+        c.check("end to end, " + label + ": the same package loads and installs again", () -> {
             expectSw(host.selectIsd(), 0x9000);
             expectSw(host.install(0x02, bundle.packageAid, ISD, new byte[0], new byte[0]), 0x9000);
             int blocks = (block.length + 239) / 240;

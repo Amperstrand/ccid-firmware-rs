@@ -49,7 +49,8 @@ jobs:
       - name: Build bridge + prepare unsigned jcardsim copy
         run: |
           cd tests/hardware/host/vjavacard
-          mvn -q package -DskipTests
+          # surefire runs the card manager checks in process (JUnit, no reader needed)
+          mvn -q package
           JC=$(find ~/.m2 -name "jcardsim-2.2.2.jar" | head -1)
           cp "$JC" "${JC%.jar}-unsigned.jar"
           zip -q -d "${JC%.jar}-unsigned.jar" 'META-INF/*.SF' 'META-INF/*.RSA' || true

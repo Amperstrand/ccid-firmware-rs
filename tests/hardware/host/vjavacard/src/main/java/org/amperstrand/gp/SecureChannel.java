@@ -47,10 +47,17 @@ final class SecureChannel {
             byte[] hostChallenge, byte[] cardChallenge) {
         byte[] sEnc = GpCrypto.scp02Derive(encMaster, 0x01, 0x82, sequence);
         byte[] sMac = GpCrypto.scp02Derive(macMaster, 0x01, 0x01, sequence);
-        // card cryptogram over host | card challenge, host cryptogram over card | host
-        byte[] cardCrypto = GpCrypto.fullMac(Ber.cat(hostChallenge, cardChallenge), sEnc, new byte[8]);
-        byte[] hostCrypto = GpCrypto.fullMac(Ber.cat(cardChallenge, hostChallenge), sEnc, new byte[8]);
+        // Both cryptograms run over the host challenge and the 8 bytes the off-card
+        // entity reads as the card challenge: sequence counter, then the 6 random bytes.
+        byte[] card = Ber.cat(sequence, cardChallenge);
+        byte[] cardCrypto = scp02CardCryptogram(sEnc, hostChallenge, card);
+        byte[] hostCrypto = GpCrypto.fullMac(Ber.cat(card, hostChallenge), sEnc, new byte[8]);
         return new SecureChannel(2, keyVersion, sEnc, sMac, hostChallenge, cardChallenge, cardCrypto, hostCrypto);
+    }
+
+    /** What the card proves in INITIALIZE UPDATE: host challenge, then sequence counter and card challenge. */
+    static byte[] scp02CardCryptogram(byte[] sEnc, byte[] hostChallenge, byte[] sequenceAndCardChallenge) {
+        return GpCrypto.fullMac(Ber.cat(hostChallenge, sequenceAndCardChallenge), sEnc, new byte[8]);
     }
 
     static SecureChannel scp03(int keyVersion, byte[] encMaster, byte[] macMaster, byte[] hostChallenge,
