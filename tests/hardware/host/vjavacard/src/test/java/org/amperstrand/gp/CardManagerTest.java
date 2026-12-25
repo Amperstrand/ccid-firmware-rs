@@ -351,7 +351,8 @@ public final class CardManagerTest {
     }
 
     static byte[] isdEntry() {
-        return Ber.tlv(0xE3, cat(Ber.tlv(0x4F, ISD), Ber.tlv2(0x9F70, new byte[]{7})));
+        // OP_READY, the privileges of the fleet's card (issue #127 ledger, 2026-12-24)
+        return Ber.tlv(0xE3, cat(Ber.tlv(0x4F, ISD), Ber.tlv2(0x9F70, new byte[]{1}), Ber.tlv(0xC5, new byte[]{(byte) 0x9E, (byte) 0xFE, (byte) 0x80})));
     }
 
     static void protocol(Checks checks) throws Exception {
@@ -531,10 +532,11 @@ public final class CardManagerTest {
             expectSw(r, 0x9000);
             expectBytes(Ber.tlv(0xE3, cat(Ber.tlv(0x4F, PKG), Ber.tlv2(0x9F70, new byte[]{1}), Ber.tlv(0xCE, new byte[]{1, 0}))), r.getData());
             r = host.getStatus(0x40, 0x02);
-            // the first instance carries the three empty privilege bytes GlobalPlatformPro sends
+            // GlobalPlatformPro sent three empty privilege bytes, the specter client none: both
+            // instances list three (GP 2.3.1, Table 11-36: tag 'C5' is three bytes)
             byte[] app = Ber.tlv(0xE3, cat(Ber.tlv(0x4F, APPLET), Ber.tlv2(0x9F70, new byte[]{7}), Ber.tlv(0xC5, new byte[3])));
             expectBytes(cat(app, Ber.tlv(0xE3, cat(Ber.tlv(0x4F, h("A00000000102")), Ber.tlv2(0x9F70, new byte[]{7}),
-                    Ber.tlv(0xC5, new byte[0])))), r.getData());
+                    Ber.tlv(0xC5, new byte[3])))), r.getData());
         });
         checks.check("DELETE: an instance goes, a load file with instances on it needs 80 in P2", () -> {
             expectSw(host.delete(PKG, 0x00), 0x6985);

@@ -75,6 +75,8 @@ public final class CardManager {
     public static final int LC_LOADED = 0x01;
     public static final int LC_INSTALLED = 0x03;
     public static final int LC_SELECTABLE = 0x07;
+    /** The Issuer Security Domain inherits the card Life Cycle State (GP 2.3.1, Table 11-6). */
+    public static final int LC_OP_READY = 0x01;
 
     private static final int INS_SELECT = 0xA4;
     private static final int INS_GET_DATA = 0xCA;
@@ -192,8 +194,13 @@ public final class CardManager {
         this.rng = rng;
         this.retriesLeft = cfg.maxRetries;
         this.sequenceCounter = cfg.sequenceCounter;
-        Entry isd = new Entry(cfg.primaryIsdAid(), Kind.ISD, LC_SELECTABLE);
+        // OP_READY, and the privileges the fleet's J3R180 lists for its ISD (Table 11-7 to 11-9):
+        // byte 1, Security Domain, Card Lock, Card Terminate, Card Reset and CVM Management; byte 2,
+        // all seven but Global Service; byte 3, Receipt Generation. Both as the bench card
+        // 50942720/6782 answered one authenticated listing (issue #127 ledger, 2026-12-24).
+        Entry isd = new Entry(cfg.primaryIsdAid(), Kind.ISD, LC_OP_READY);
         isd.sdAid = cfg.primaryIsdAid().clone();
+        isd.privileges = new byte[]{(byte) 0x9E, (byte) 0xFE, (byte) 0x80};
         registry.put(Ber.hex(isd.aid), isd);
     }
 
@@ -523,12 +530,15 @@ public final class CardManager {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.writeBytes(Ber.tlv(0x4F, e.aid));
         body.writeBytes(Ber.tlv2(0x9F70, new byte[]{(byte) e.lifecycle}));
-        if (e.kind == Kind.APP) {
-            body.writeBytes(Ber.tlv(0xC5, e.privileges));
-            if (!cfg.isIsd(e.sdAid)) {
-                // only an instance that lives in a supplementary security domain says which
-                body.writeBytes(Ber.tlv(0xCC, e.sdAid));
-            }
+        if (e.kind == Kind.APP || e.kind == Kind.ISD) {
+            // GP 2.3.1, 11.4.3.1: without a tag list, the privileges shall be present for the Issuer
+            // Security Domain and for applications, on three bytes (Table 11-36). A client may have
+            // sent fewer: the value is padded, byte 1 first.
+            body.writeBytes(Ber.tlv(0xC5, Arrays.copyOf(e.privileges, 3)));
+        }
+        if (e.kind == Kind.APP && !cfg.isIsd(e.sdAid)) {
+            // only an instance that lives in a supplementary security domain says which
+            body.writeBytes(Ber.tlv(0xCC, e.sdAid));
         }
         if (e.kind == Kind.LOADFILE) {
             body.writeBytes(Ber.tlv(0xCE, new byte[]{(byte) e.versionMajor, (byte) e.versionMinor}));
