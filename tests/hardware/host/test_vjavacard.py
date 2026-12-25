@@ -30,6 +30,11 @@ Host setup (one-time, bench host only — no board, no physical card):
     java -cp target/classes:...-unsigned.jar:smartpgp-classes \
         org.amperstrand.VpcdBridge 127.0.0.1 35973 \
         --applet fr.anssi.smartpgp.SmartPGPApplet D276000124010304AFAF000000000000
+    # card manager with a package it may execute (INSTALL [for install] needs the
+    # applet's class; without a bundle the LOAD of a package is refused, 6A81):
+    java -cp target/classes:...-unsigned.jar \
+        org.amperstrand.VpcdBridge 127.0.0.1 35973 \
+        --gp bundle=B00B5111CB=<MemoryCardApplet.cap>
 
     OPERATIONAL: after any pcscd restart the vpcd slot answers the ATR probe
     immediately but C-APDU transmits can stay empty for ~2 minutes — do not
@@ -387,7 +392,16 @@ def test_firmware_client_installs_and_deletes():
                 "mac": bytes.fromhex("101112131415161718191A1B1C1D1E1F"),
             },
         })
-        result = card.install(Path(CAP_IMAGE).read_bytes(), sd_aid=manager.ISD_AID)
+        try:
+            result = card.install(Path(CAP_IMAGE).read_bytes(), sd_aid=manager.ISD_AID)
+        except importlib.import_module("keystore.javacard.gp.errors").CardError as e:
+            # the bridge executes a package only when it was launched with it
+            # (--gp bundle=<package AID>=<file.cap>); without that the LOAD of the
+            # package is refused, 6A81, and the bridge says why on its stdout.
+            if "SW=6A81" in str(e):
+                pytest.skip("bridge has no executable registered for the package "
+                            "(launch it with --gp bundle=<package AID>=<file.cap>)")
+            raise
         instance = bytes.fromhex(result["instance_aid"])
         assert [e["aid"] for e in card.status()["apps"]] == [instance]
         assert card.delete(bytes.fromhex(result["package_aid"]), related=True)
