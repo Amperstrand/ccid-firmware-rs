@@ -883,7 +883,7 @@ public final class CardManagerTest {
                 }
                 ResponseAPDU r = selectedAid != null ? JcsExecutionBackend.deliverSelect(sim, cmd)
                         : sim.transmitCommand(cmd);
-                if (selectedAid != null && !(r.getSW() == 0x9000 && r.getData().length > 0)) {
+                if (selectedAid != null && (r.getSW() == 0x6D00 || (r.getSW() == 0x9000 && r.getData().length == 0))) {
                     // the bridge answers with the applet's FCI instead
                     return CardManager.sw(0x9000);
                 }
@@ -930,6 +930,10 @@ public final class CardManagerTest {
             expectSw(host.macd(0xE6, 0x0C, 0x00, cat(installData, lv(h("C900")), echoes ? new byte[0] : new byte[]{0})),
                     0x9000);
             expectSw(host.plain(0x00, 0xA4, 0x04, 0x00, appletAid), 0x9000);
+            // TestApplet refuses a SELECT with P2 other than 00: its own status word is the answer
+            if (echoes) {
+                expectSw(host.plain(0x00, 0xA4, 0x04, 0x0C, appletAid), 0x6985);
+            }
             // the instance answers its own commands: TestApplet round-trips; what
             // MemoryCardApplet can do on jCardSim 2.2.2 is the simulator's matter
             if (echoes) {

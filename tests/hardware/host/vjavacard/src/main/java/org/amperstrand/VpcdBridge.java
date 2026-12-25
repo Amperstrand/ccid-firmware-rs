@@ -264,13 +264,15 @@ public final class VpcdBridge {
         ResponseAPDU rapdu = selectedAid != null ? JcsExecutionBackend.deliverSelect(sim, capdu)
                 : sim.transmitCommand(capdu);
         byte[] resp = rapdu.getBytes();
-        if (selectedAid != null && !(rapdu.getSW() == 0x9000 && rapdu.getData().length > 0)) {
-            // JCRE-style SELECT answering: the applet is selected and gave
-            // no FCI of its own (SmartPGP: 6D00, it does not implement INS=A4;
-            // an applet that only returns from process(): bare 9000). A real
-            // JCRE (physical J3R180) answers with the applet's FCI + 9000, so
-            // FCI-checking clients (gp -c, wallets) see a sane answer.
-            // Applets that DO answer their own SELECT (EchoApplet) keep it.
+        // JCRE-style SELECT answering: the applet is selected and gave no FCI of
+        // its own (SmartPGP: 6D00, it does not implement INS=A4; an applet that
+        // only returns from process(): bare 9000). A real JCRE (physical J3R180)
+        // answers with the applet's FCI + 9000, so FCI-checking clients (gp -c,
+        // wallets) see a sane answer. An applet that answers its own SELECT keeps
+        // it: the FCI (EchoApplet), or the status word it chose (6985, 6A82, ...).
+        boolean noFciOfItsOwn = rapdu.getSW() == 0x6D00
+                || (rapdu.getSW() == 0x9000 && rapdu.getData().length == 0);
+        if (selectedAid != null && noFciOfItsOwn) {
             resp = selectFci(selectedAid);
         }
         return new ResponseAPDU(resp);

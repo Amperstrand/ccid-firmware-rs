@@ -3,6 +3,7 @@ package org.amperstrand.gp;
 import javacard.framework.APDU;
 import javacard.framework.Applet;
 import javacard.framework.ISO7816;
+import javacard.framework.ISOException;
 import javacard.framework.Util;
 
 /** An applet for the life-cycle checks: registers under its instance AID, echoes data. */
@@ -13,6 +14,10 @@ public class TestApplet extends Applet {
 
     public void process(APDU apdu) {
         if (selectingApplet()) {
+            if (apdu.getBuffer()[ISO7816.OFFSET_P2] != 0) {
+                // its own policy: the FCI is the one answer it gives to a SELECT
+                ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+            }
             return;
         }
         byte[] buf = apdu.getBuffer();
