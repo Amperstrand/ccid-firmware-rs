@@ -418,16 +418,13 @@ public final class CardManager {
             if (!channel.verifiesHostCryptogram(claimed)) {
                 return authenticationFailed();
             }
-            // GlobalPlatformPro and the specter client send the level in P1 with
-            // P2 = 00: the form both specifications define (GP 2.3.1 E.5.2.2 and
-            // E.5.2.4; SCP03 v1.1.2 7.1.2.2 to 7.1.2.4). A level in P2 is taken as
-            // well, a form no GP 2.3 text defines.
-            int level = p2 != 0x00 ? p2 : p1;
-            if (level != SecureChannel.LEVEL_C_MAC) {
+            // The level is in P1 and P2 is 00: the form both specifications
+            // define (GP 2.3.1 E.5.2.2 and E.5.2.4; SCP03 v1.1.2 7.1.2.2 to
+            // 7.1.2.4), the form GlobalPlatformPro and the specter client send,
+            // and the one the fleet's J3R180 takes (ccid-firmware-rs#127).
+            // Anything else in P1 or in P2 is refused, and nothing is spent.
+            if (p2 != 0x00 || p1 != SecureChannel.LEVEL_C_MAC) {
                 throw GpException.of(GpException.SW_WRONG_P1P2);
-            }
-            if (p2 != 0x00 && p1 != 0x00 && p1 != channel.keyVersion) {
-                throw GpException.of(GpException.SW_REF_DATA_NOT_FOUND);
             }
         } catch (GpException e) {
             if (e.sw != GpException.SW_SEC_STATUS_NOT_SATISFIED) {

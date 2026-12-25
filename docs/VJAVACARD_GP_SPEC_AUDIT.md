@@ -187,8 +187,9 @@ instance goes …", and by hand through GlobalPlatformPro's install and delete
 The comment and the test name at EXTERNAL AUTHENTICATE had the two forms
 the wrong way round: the level in P1 with P2 `'00'` is the form both
 specifications define (E.5.2.2 to E.5.2.4; SCP03 7.1.2.2 to 7.1.2.4); a
-level in P2 is the form no GP 2.3 text defines. The behaviour is unchanged
-(§4, second item). Also in this change, not from the specification:
+level in P2 is the form no GP 2.3 text defines. Both forms were taken when
+this audit merged; the follow-up (amperstrand-ops#236) pinned the card to
+the defined one. Also in this change, not from the specification:
 `CapBundle.aidFromUri` threw away the first characters of an `<applet-AID>`
 element that was a bare AID instead of an `//aid/` URI — the applet would
 have been registered under a mangled AID — and now says so; and the bridge's
@@ -206,7 +207,7 @@ bare `9000`) with an FCI, and leaves it an answer the applet chose (`6985`,
 | E.5.1.4, E.5.1.5, Table E-9 | SCP02 INITIALIZE UPDATE: P2 `'00'`, 8-byte challenge, `6A88` for a key version the card does not have | so |
 | Table E-8 | SCP02 response: 10 bytes diversification data, key version, `'02'`, 2-byte sequence counter, **6**-byte card challenge, 8-byte card cryptogram | 28 bytes, in that order |
 | SCP03 7.1.1, Tables 7-2 to 7-4 | P2 `'00'`; response 10 + 3 (version, `'03'`, `'i'`) + challenge + cryptogram; `6A88` | so, 29 bytes with the 8-byte challenge |
-| E.5.2.2 to E.5.2.7; SCP03 7.1.2.2 to 7.1.2.7 | EXTERNAL AUTHENTICATE: level in P1, P2 `'00'`, no response data, `9000` | so |
+| E.5.2.2 to E.5.2.7; SCP03 7.1.2.2 to 7.1.2.7 | EXTERNAL AUTHENTICATE: level in P1, P2 `'00'`, no response data, `9000` | so; any other P1 or P2 is `6A86` and spends nothing |
 | E.4.4 (SCP02), 6.2.4 (SCP03) | C-MAC: the verified MAC is the next ICV; SCP03 MAC is 8 bytes of AES-CMAC | so; known-answer tests in `CryptoKat` |
 | Table E-1, SCP03 Table 5-1 | `'i'` of the channel actually run | `15` / `00`, in the Card Recognition Data (F1) |
 | Tables E-4, 7-1 | INITIALIZE UPDATE and EXTERNAL AUTHENTICATE mandatory; R-MAC session commands optional | the first two only |
@@ -232,10 +233,6 @@ locks the card manager (`6983`). That is the charter's instruction — the
 fleet's J3R180 is said to answer so — and it is what the firmware client's
 retry handling is developed against. Caveat on the record: the ledger holds
 no observed `63 CX` from a real card (§5).
-
-**The security level is also read from P2.** GlobalPlatformPro and the
-specter client send it in P1, the specified form. A client that sends it in
-P2 is understood rather than refused. No GP 2.3 text defines that form.
 
 **INSTALL takes a zero-length privileges field.** Table 11-43 says the
 length is `'01'` or `'03'`, mandatory. The specter client sends none; it is

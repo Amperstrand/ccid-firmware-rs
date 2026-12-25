@@ -647,26 +647,32 @@ public final class CardManagerTest {
             expectSw(h4.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
             expectSw(h4.externalAuthenticate(), 0x9000);
         });
-        checks.check("EXTERNAL AUTHENTICATE with the level in P2 is taken as well (a form no GP 2.3 text defines)", () -> {
+        checks.check("EXTERNAL AUTHENTICATE takes the level in P1 with P2 00 only, the form both specifications define", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h5 = new Host(m);
             expectSw(h5.selectIsd(), 0x9000);
+            // a level in P2, a form no GP 2.3 text defines (E.5.2.2; SCP03 7.1.2.2)
             expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
-            expectSw(h5.externalAuthenticate(0x00, 0x01, h5.hostCryptogram()), 0x9000);
-            expectSw(h5.getStatus(0x80, 0x02), 0x9000);
-            // the level the simulator does not implement: refused, and nothing is spent
+            expectSw(h5.externalAuthenticate(0x00, 0x01, h5.hostCryptogram()), 0x6A86);
+            expectSw(h5.getStatus(0x80, 0x02), 0x6982);
+            // the same, with a key version or a wrong one in P1
+            expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
+            expectSw(h5.externalAuthenticate(0x11, 0x01, h5.hostCryptogram()), 0x6A86);
+            expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
+            expectSw(h5.externalAuthenticate(0x22, 0x01, h5.hostCryptogram()), 0x6A86);
+            // the level the simulator does not implement, in P1 or in P2
+            expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
+            expectSw(h5.externalAuthenticate(0x03, 0x00, h5.hostCryptogram()), 0x6A86);
             expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
             expectSw(h5.externalAuthenticate(0x00, 0x03, h5.hostCryptogram()), 0x6A86);
             expectSw(h5.getStatus(0x80, 0x02), 0x6982);
-            // a key version that is not this session's
-            expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
-            // P2 form with P1 = this session's key version is fine too
-            expectSw(h5.externalAuthenticate(0x11, 0x01, h5.hostCryptogram()), 0x9000);
-            expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
-            expectSw(h5.externalAuthenticate(0x22, 0x01, h5.hostCryptogram()), 0x6A88);
             if (m.retriesLeft() != 3) {
                 throw new AssertionError("retries left " + m.retriesLeft());
             }
+            // the defined form opens the channel
+            expectSw(h5.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
+            expectSw(h5.externalAuthenticate(0x01, 0x00, h5.hostCryptogram()), 0x9000);
+            expectSw(h5.getStatus(0x80, 0x02), 0x9000);
         });
         checks.check("the end of the card session ends the channel; what the card holds stays", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
