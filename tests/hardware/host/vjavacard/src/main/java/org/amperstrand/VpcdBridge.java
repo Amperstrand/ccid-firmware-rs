@@ -1,14 +1,28 @@
 package org.amperstrand;
 
+import java.io.FileWriter;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
 
 import com.licel.jcardsim.io.JavaxSmartCardInterface;
+
+import org.amperstrand.gp.CapBundle;
+import org.amperstrand.gp.CardManager;
+import org.amperstrand.gp.CardManagerConfig;
+import org.amperstrand.gp.JcsExecutionBackend;
 
 import javacard.framework.AID;
 import javacard.framework.APDU;
@@ -109,6 +123,7 @@ public final class VpcdBridge {
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 35972;
 
         JavaxSmartCardInterface sim = new JavaxSmartCardInterface();
+        int next = 2;
         if (args.length >= 5 && "--applet".equals(args[2])) {
             // --applet <fqcn> <aidHex>: load a REAL applet class through the
             // jcardsim loadApplet path (installApplet = load + create +
@@ -126,6 +141,7 @@ public final class VpcdBridge {
                     (byte) params.length);
             System.out.println("vjavacard: applet " + fqcn + " installed, AID="
                     + hexStr(aidBytes));
+            next = 5;
         } else {
             AID aid = new AID(EchoApplet.AID_BYTES, (short) 0,
                     (byte) EchoApplet.AID_BYTES.length);
@@ -133,20 +149,134 @@ public final class VpcdBridge {
             System.out.println("vjavacard: echo applet installed, AID="
                     + hexStr(EchoApplet.AID_BYTES));
         }
+        CardManager card = cardManager(sim, args, next);
+        String apduLog = System.getProperty("vjc.apdulog");
+        if (apduLog != null && !apduLog.isEmpty()) {
+            apduTrace = new PrintWriter(new FileWriter(apduLog, true), true);
+        }
 
         while (true) {
             try (Socket sock = new Socket(host, port)) {
                 System.out.println("vjavacard: connected to " + host + ":" + port);
-                serve(sim, sock);
+                serve(sim, card, sock);
             } catch (Exception e) {
                 Thread.sleep(500); // reconnect loop (firmware pattern)
             }
         }
     }
 
-    static volatile boolean appletSelected = false;
+    /**
+     * The card manager, from the command line. After the applet arguments
+     * any number of {@code --gp <name=value>} flags configure it (see
+     * {@link CardManagerConfig#fromFlags}); {@code --gp off} leaves the
+     * card without one, as before the card manager existed. A
+     * {@code --gp bundle=<packageAID>=<file.cap>} flag registers the
+     * executable of a package, the thing LOAD links.
+     */
+    static CardManager cardManager(JavaxSmartCardInterface sim, String[] args, int first)
+            throws Exception {
+        List<String> flags = new ArrayList<>();
+        Map<String, CapBundle> bundles = new LinkedHashMap<>();
+        boolean on = true;
+        for (int i = first; i < args.length; i++) {
+            if (!"--gp".equals(args[i]) || i + 1 >= args.length) {
+                throw new IllegalArgumentException("expected --gp <name=value>, got " + args[i]);
+            }
+            String flag = args[++i];
+            if ("off".equals(flag)) {
+                on = false;
+            } else if (flag.startsWith("bundle=")) {
+                String spec = flag.substring("bundle=".length());
+                int eq = spec.indexOf('=');
+                if (eq < 0) {
+                    throw new IllegalArgumentException("--gp bundle expects <packageAID>=<file.cap>");
+                }
+                byte[] aid = hex(spec.substring(0, eq));
+                CapBundle bundle = CapBundle.read(Files.readAllBytes(Paths.get(spec.substring(eq + 1))));
+                if (!Arrays.equals(aid, bundle.packageAid)) {
+                    throw new IllegalArgumentException("--gp bundle: " + hexStr(aid)
+                            + " is not the package in that file (" + hexStr(bundle.packageAid) + ")");
+                }
+                bundles.put(hexStr(aid), bundle);
+            } else {
+                flags.add(flag);
+            }
+        }
+        if (!on) {
+            System.out.println("vjavacard: card manager off");
+            return null;
+        }
+        CardManagerConfig cfg = CardManagerConfig.fromFlags(CardManagerConfig.defaults(), flags);
+        StringBuilder keySets = new StringBuilder();
+        for (Map.Entry<Integer, CardManagerConfig.KeySet> e : cfg.keySets.entrySet()) {
+            keySets.append(String.format(" %02X:SCP0%d", e.getKey(), e.getValue().scp));
+        }
+        for (Map.Entry<String, CapBundle> e : bundles.entrySet()) {
+            System.out.println("vjavacard: executable of package " + e.getKey() + ": " + e.getValue().applets
+                    + " (" + e.getValue().image.length + " byte load image)");
+        }
+        System.out.println("vjavacard: card manager " + hexStr(cfg.primaryIsdAid()) + ", key sets"
+                + keySets + ", retries " + cfg.maxRetries + ", CPLC "
+                + hexStr(Arrays.copyOfRange(cfg.cplc, 12, 18)));
+        JcsExecutionBackend backend = new JcsExecutionBackend(sim, bundles, System.out);
+        return new CardManager(cfg, backend, cmd -> routeToApplets(sim, cmd), new SecureRandom());
+    }
 
-    static void serve(JavaxSmartCardInterface sim, Socket sock) throws Exception {
+    static volatile boolean appletSelected = false;
+    /** Every C-APDU and R-APDU is written here when -Dvjc.apdulog=<file> is set. */
+    static volatile PrintWriter apduTrace;
+
+    static void trace(String direction, byte[] apdu) {
+        PrintWriter w = apduTrace;
+        if (w != null) {
+            w.println(direction + " " + hexStr(apdu));
+        }
+    }
+
+    /**
+     * What the card does when the card manager is not addressed: the
+     * applet path. jcardsim 2.2.2 does not auto-dispatch SELECT: the card
+     * runtime needs the applet selected before transmit.
+     */
+    static ResponseAPDU routeToApplets(JavaxSmartCardInterface sim, CommandAPDU capdu) {
+        byte[] selectedAid = null;
+        if (capdu.getINS() == 0xA4 && capdu.getP1() == 0x04
+                && capdu.getData().length > 0) {
+            byte[] aidBytes = capdu.getData();
+            if (aidBytes.length > 16 || aidBytes.length < 5) {
+                return new ResponseAPDU(new byte[]{(byte) 0x6A, (byte) 0x82});
+            }
+            AID sel = new AID(aidBytes, (short) 0, (byte) aidBytes.length);
+            boolean ok = sim.selectApplet(sel);
+            appletSelected = ok;
+            if (!ok) {
+                return new ResponseAPDU(new byte[]{(byte) 0x6A, (byte) 0x82});
+            }
+            selectedAid = aidBytes;
+        } else if (capdu.getINS() != 0xA4 && !appletSelected) {
+            // no SELECT yet this session — mirror a card with no
+            // current applet
+            return new ResponseAPDU(new byte[]{(byte) 0x6D, 0x00});
+        }
+        // On a card the JCRE delivers the SELECT to the applet with
+        // selectingApplet() set; jCardSim 2.2.2 raises that flag only inside
+        // select(), so the bridge raises it for the re-delivered command.
+        ResponseAPDU rapdu = selectedAid != null ? JcsExecutionBackend.deliverSelect(sim, capdu)
+                : sim.transmitCommand(capdu);
+        byte[] resp = rapdu.getBytes();
+        if (selectedAid != null && !(rapdu.getSW() == 0x9000 && rapdu.getData().length > 0)) {
+            // JCRE-style SELECT answering: the applet is selected and gave
+            // no FCI of its own (SmartPGP: 6D00, it does not implement INS=A4;
+            // an applet that only returns from process(): bare 9000). A real
+            // JCRE (physical J3R180) answers with the applet's FCI + 9000, so
+            // FCI-checking clients (gp -c, wallets) see a sane answer.
+            // Applets that DO answer their own SELECT (EchoApplet) keep it.
+            resp = selectFci(selectedAid);
+        }
+        return new ResponseAPDU(resp);
+    }
+
+    static void serve(JavaxSmartCardInterface sim, CardManager card, Socket sock) throws Exception {
         sock.setSoTimeout(5000);
         InputStream in = sock.getInputStream();
         OutputStream out = sock.getOutputStream();
@@ -177,63 +307,39 @@ public final class VpcdBridge {
                     // no-current-applet SystemException (bench-verified
                     // 2026-10-22: every post-reset SELECT 6F00). Flag-only
                     // matches observed 2.2.2 power-cycle behavior.
+                    if (card != null) {
+                        // and a card session ends its secure channel; what
+                        // the card holds (registry, retry counter) stays
+                        card.reset();
+                    }
                 }
                 // OFF/ON: no reply (see class doc)
                 continue;
             }
             CommandAPDU capdu = new CommandAPDU(msg);
+            trace(">>", msg);
             if (Boolean.getBoolean("vjc.debug")) {
                 System.out.println("vjc: >> " + Integer.toHexString(capdu.getCLA()) + " "
                         + Integer.toHexString(capdu.getINS()) + " " + capdu.getP1()
                         + " " + capdu.getP2() + " lc=" + capdu.getData().length);
             }
             try {
-                // jcardsim 2.2.2 does not auto-dispatch SELECT: the card
-                // runtime needs the applet selected before transmit.
-                byte[] selectedAid = null;
-                if (capdu.getINS() == 0xA4 && capdu.getP1() == 0x04
-                        && capdu.getData().length > 0) {
-                    byte[] aidBytes = capdu.getData();
-                    if (aidBytes.length > 16 || aidBytes.length < 5) {
-                        send(out, new byte[]{(byte) 0x6A, (byte) 0x82});
-                        continue;
-                    }
-                    AID sel = new AID(aidBytes, (short) 0, (byte) aidBytes.length);
-                    boolean ok = sim.selectApplet(sel);
-                    appletSelected = ok;
-                    if (!ok) {
-                        send(out, new byte[]{(byte) 0x6A, (byte) 0x82});
-                        continue;
-                    }
-                    selectedAid = aidBytes;
-                } else if (capdu.getINS() != 0xA4 && !appletSelected) {
-                    // no SELECT yet this session — mirror a card with no
-                    // current applet
-                    send(out, new byte[]{(byte) 0x6D, (byte) 0x00});
-                    continue;
-                }
-                ResponseAPDU rapdu = sim.transmitCommand(capdu);
+                // With a card manager every command is its to route: its
+                // own when it is addressed, an applet's otherwise.
+                ResponseAPDU rapdu = card != null ? card.process(capdu)
+                        : routeToApplets(sim, capdu);
                 byte[] resp = rapdu.getBytes();
-                if (selectedAid != null && resp.length >= 2
-                        && resp[resp.length - 2] == (byte) 0x6D
-                        && resp[resp.length - 1] == 0x00) {
-                    // JCRE-style SELECT answering: the applet was selected
-                    // but declines the re-delivered SELECT INS (6D00 — e.g.
-                    // SmartPGP does not implement INS=A4). A real JCRE
-                    // (physical J3R180) answers the SELECT itself with the
-                    // applet's FCI + 9000, so FCI-checking clients (gp -c,
-                    // wallets) see a sane answer. Applets that DO answer
-                    // their own SELECT (EchoApplet) keep their response.
-                    resp = selectFci(selectedAid);
-                }
                 if (Boolean.getBoolean("vjc.debug")) {
                     System.out.println("vjc: << " + Integer.toHexString(rapdu.getSW()));
                 }
+                trace("<<", resp);
                 send(out, resp);
             } catch (Throwable t) {
                 System.out.println("vjavacard: applet threw: " + t);
                 t.printStackTrace();
-                send(out, new byte[]{(byte) 0x6F, 0x00}); // ISO 6F00: no diagnosis
+                byte[] failure = {(byte) 0x6F, 0x00}; // ISO 6F00: no diagnosis
+                trace("<<", failure);
+                send(out, failure);
             }
         }
     }
