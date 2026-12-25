@@ -505,8 +505,9 @@ public final class CardManagerTest {
             expectSw(host.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x6A89); // already being loaded
             expectSw(host.macd(0xE8, 0x00, 0x01, loadBlock(testImage(PKG, APPLET))), 0x6A86); // wrong block number
             expectSw(host.macd(0xE8, 0x80, 0x00, loadBlock(h("504B0304A0000000000000000000000000000000000000000"))), 0x6A80); // a ZIP, not an image
-            expectSw(host.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000);
-            expectSw(host.macd(0xE8, 0x80, 0x00, loadBlock(testImage(PKG, APPLET))), 0x9000);
+            // GP 2.3.1, 11.5.3.1 and 11.6.3.1: one byte of data, '00': no confirmation follows
+            expectBytes(new byte[]{0}, host.install(0x02, PKG, ISD, new byte[0], new byte[0]).getData());
+            expectBytes(new byte[]{0}, host.macd(0xE8, 0x80, 0x00, loadBlock(testImage(PKG, APPLET))).getData());
             expectBytes(host.getStatus(0x10, 0x02).getData(), host.getStatus(0x20, 0x02).getData()); // modules fold into the load file
             expectSw(host.macd(0xE8, 0x80, 0x01, new byte[0]), 0x6A86); // no empty final block
         });
@@ -540,7 +541,7 @@ public final class CardManagerTest {
         });
         checks.check("DELETE: an instance goes, a load file with instances on it needs 80 in P2", () -> {
             expectSw(host.delete(PKG, 0x00), 0x6985);
-            expectSw(host.delete(h("A00000000102"), 0x80), 0x9000);
+            expectBytes(new byte[]{0}, host.delete(h("A00000000102"), 0x80).getData()); // 11.2.3.1: '00', no confirmation
             expectSw(host.delete(PKG, 0x80), 0x9000);
             expectSw(host.delete(PKG, 0x80), 0x6A88);
             expectSw(host.delete(ISD, 0x80), 0x6A88);

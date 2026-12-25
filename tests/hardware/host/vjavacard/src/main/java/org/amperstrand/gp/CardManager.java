@@ -575,7 +575,7 @@ public final class CardManager {
                 throw GpException.of(GpException.SW_ALREADY_EXISTS);
             }
             loading = new Loading(pkg);
-            return ok(new byte[0]);
+            return noConfirmation();
         }
         if (p1 == P1_INSTALL_AND_MAKE_SELECTABLE) {
             byte[] applet = c.aid();
@@ -616,7 +616,7 @@ public final class CardManager {
             entry.versionMajor = lf.versionMajor;
             entry.versionMinor = lf.versionMinor;
             registry.put(Ber.hex(instance), entry);
-            return ok(new byte[0]);
+            return noConfirmation();
         }
         throw GpException.of(GpException.SW_FUNC_NOT_SUPPORTED);
     }
@@ -640,7 +640,7 @@ public final class CardManager {
         }
         loading.image.write(data, 0, data.length);
         if ((p1 & 0x80) == 0) {
-            return ok(new byte[0]);
+            return noConfirmation();
         }
         byte[] block = loading.image.toByteArray();
         // the last block decides: a refused image ends this LOAD, the package starts over
@@ -657,7 +657,7 @@ public final class CardManager {
         entry.imageLength = file.image.length;
         registry.put(Ber.hex(entry.aid), entry);
         loading = null;
-        return ok(new byte[0]);
+        return noConfirmation();
     }
 
     // ---- DELETE ---------------------------------------------------------------
@@ -700,7 +700,7 @@ public final class CardManager {
             backend.unlink(target.aid, target.appletAids);
         }
         registry.remove(Ber.hex(target.aid));
-        return ok(new byte[0]);
+        return noConfirmation();
     }
 
     // ---- helpers --------------------------------------------------------------
@@ -716,6 +716,14 @@ public final class CardManager {
             }
         }
         return false;
+    }
+
+    /**
+     * What INSTALL, LOAD and DELETE answer: a data field of one byte, '00', no
+     * confirmation following it (GP 2.3.1, 11.2.3.1, 11.5.3.1 and 11.6.3.1).
+     */
+    private static ResponseAPDU noConfirmation() {
+        return ok(new byte[]{0});
     }
 
     private static ResponseAPDU ok(byte[] data) {
