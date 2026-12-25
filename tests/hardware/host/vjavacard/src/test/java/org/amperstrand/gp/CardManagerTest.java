@@ -396,13 +396,45 @@ public final class CardManagerTest {
         });
         checks.check("GET DATA of something the card does not have is 6A88", () ->
                 expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7E, new byte[0]), 0x6A88));
-        checks.check("before any authentication: plain GET STATUS lists the ISD alone", () -> {
-            ResponseAPDU r = host.plain(0x80, 0xF2, 0x80, 0x02, h("4F00"));
+        checks.check("before any authentication: GET STATUS is refused (6982); Table 11-2 wants AUTHENTICATED", () ->
+            expectSw(host.plain(0x80, 0xF2, 0x80, 0x02, h("4F00")), 0x6982));
+        checks.check("authenticated: GET STATUS lists the ISD alone", () -> {
+            CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
+            Host listed = new Host(m);
+            expectSw(listed.selectIsd(), 0x9000);
+            expectSw(listed.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            ResponseAPDU r = listed.getStatus(0x80, 0x02);
             expectSw(r, 0x9000);
             expectBytes(isdEntry(), r.getData());
-            r = host.plain(0x80, 0xF2, 0x40, 0x02, h("4F00"));
+            r = listed.getStatus(0x40, 0x02);
             expectSw(r, 0x9000);
             expectBytes(new byte[0], r.getData());
+        });
+        checks.check("GET STATUS: a search AID selects the entries whose AID start with it; what the card does not support is ignored", () -> {
+            CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
+            Host h8 = new Host(m);
+            expectSw(h8.selectIsd(), 0x9000);
+            expectSw(h8.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            expectSw(h8.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000);
+            expectSw(h8.macd(0xE8, 0x80, 0x00, loadBlock(testImage(PKG, APPLET))), 0x9000);
+            expectSw(h8.install(0x0C, PKG, APPLET, APPLET, new byte[0], new byte[0]), 0x9000);
+            byte[] apps = h8.getStatus(0x40, 0x02).getData();
+            byte[] files = h8.getStatus(0x20, 0x02).getData();
+            // GP 2.3.1, 11.4.2.3: the same RID shall be searchable ('4F' '00' lists all of the kind)
+            expectBytes(apps, h8.macd(0xF2, 0x40, 0x02, h("4F05A000000001")).getData());
+            expectBytes(apps, h8.macd(0xF2, 0x40, 0x02, h("4F06A00000000101")).getData());
+            expectBytes(files, h8.macd(0xF2, 0x20, 0x02, h("4F05A000000001")).getData());
+            expectBytes(new byte[0], h8.macd(0xF2, 0x40, 0x02, h("4F05A000000002")).getData());
+            // a tag list and another search criterion: not supported, "shall be ignored"
+            byte[] extra = cat(h("4F00"), h("5C034F9F70"), h("4200"));
+            expectBytes(apps, h8.macd(0xF2, 0x40, 0x02, extra).getData());
+            // no AID search qualifier at all is incorrect command data (Table 11-39), not a length problem
+            expectSw(h8.macd(0xF2, 0x40, 0x02, h("5C034F9F70")), 0x6A80);
+            expectSw(h8.macd(0xF2, 0x40, 0x02, new byte[0]), 0x6A80);
+            expectSw(h8.macd(0xF2, 0x40, 0x02, h("4F")), 0x6A80);
+            // asked for the Issuer Security Domain alone, the search criteria is ignored (11.4.2.1)
+            expectBytes(h8.getStatus(0x80, 0x02).getData(), h8.macd(0xF2, 0x80, 0x02, h("4F05A000000002")).getData());
+            expectBytes(h8.getStatus(0x80, 0x02).getData(), h8.macd(0xF2, 0x80, 0x02, new byte[0]).getData());
         });
         checks.check("INSTALL, LOAD and DELETE are refused outside a secure channel (6982)", () -> {
             expectSw(host.plain(0x80, 0xE6, 0x02, 0x00, lv(PKG, ISD, new byte[]{0}, new byte[]{0})), 0x6982);
@@ -650,7 +682,7 @@ public final class CardManagerTest {
             }
             expectSw(h6.selectIsd(), 0x9000);
             expectSw(h6.getStatus(0x80, 0x02), 0x6982); // and no channel: it ended with the session
-            expectSw(h6.plain(0x80, 0xF2, 0x20, 0x02, h("4F00")), 0x9000);
+            expectSw(h6.plain(0x80, 0xF2, 0x20, 0x02, h("4F00")), 0x6982); // GET STATUS needs a channel
             if (m.registry().size() != 2) {
                 throw new AssertionError("registry " + m.registry());
             }
@@ -671,14 +703,36 @@ public final class CardManagerTest {
             CardManager m = new CardManager(c, new FakeBackend(), noApplets(), fixedRandom());
             Host h7 = new Host(m);
             expectSw(h7.selectIsd(), 0x9000);
-            ResponseAPDU first = h7.plain(0x80, 0xF2, 0x80, 0x02, h("4F00"));
+            expectSw(h7.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            ResponseAPDU first = h7.getStatus(0x80, 0x02);
             expectSw(first, 0x6310);
             expectBytes(Arrays.copyOf(isdEntry(), 8), first.getData());
-            ResponseAPDU last = h7.plain(0x80, 0xF2, 0x80, 0x03, h("4F00"));
-            expectSw(last, 0x9000);
-            expectBytes(Arrays.copyOfRange(isdEntry(), 8, 16), last.getData());
-            expectSw(h7.plain(0x80, 0xF2, 0x80, 0x03, h("4F00")), 0x6A86); // nothing left
-            expectSw(h7.plain(0x80, 0xF2, 0x40, 0x03, h("4F00")), 0x6A86); // continuation of what?
+            // GP 2.3.1, 11.4.2.2: asked for the Issuer Security Domain alone, the next-occurrence
+            // indicator is rejected, more data signalled or not
+            expectSw(h7.getStatus(0x80, 0x03), 0x6A86);
+            expectSw(h7.getStatus(0x40, 0x03), 0x6A86); // continuation of what?
+            // a list of load files longer than two blocks does continue, a block at a time
+            expectSw(h7.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000);
+            expectSw(h7.macd(0xE8, 0x80, 0x00, loadBlock(testImage(PKG, APPLET))), 0x9000);
+            ByteArrayOutputStream whole = new ByteArrayOutputStream();
+            ResponseAPDU block = h7.getStatus(0x20, 0x02);
+            int full = 0;
+            while (block.getSW() == 0x6310) {
+                if (block.getData().length != 8) {
+                    throw new AssertionError("a full block is 8 bytes, got " + block.getData().length);
+                }
+                whole.writeBytes(block.getData());
+                full++;
+                block = h7.getStatus(0x20, 0x03);
+            }
+            expectSw(block, 0x9000);
+            whole.writeBytes(block.getData());
+            byte[] joined = whole.toByteArray();
+            if (full != 2 || block.getData().length != 1 || joined[0] != (byte) 0xE3 || !hex(joined).contains(hex(PKG))
+                    || (joined[1] & 0xFF) != joined.length - 2) {
+                throw new AssertionError("load files in blocks: " + full + " full blocks, " + hex(joined));
+            }
+            expectSw(h7.getStatus(0x20, 0x03), 0x6A86); // nothing left
         });
         checks.check("a load file over the limit is 6A84", () -> {
             CardManagerConfig c = CardManagerConfig.defaults();

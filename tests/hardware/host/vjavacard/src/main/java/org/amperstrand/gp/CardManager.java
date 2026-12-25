@@ -182,6 +182,7 @@ public final class CardManager {
     private boolean selected;
     private byte[] statusResponse;
     private Kind statusKind;
+    private byte[] statusSearch;
     private int statusNext;
 
     public CardManager(CardManagerConfig cfg, ExecutionBackend backend, AppletRouter router, Random rng) {
@@ -271,10 +272,8 @@ public final class CardManager {
             case INS_GET_DATA:
                 return getData(p1, p2, payload, authenticated);
             case INS_GET_STATUS:
-                // Once the channel authenticates at C-MAC, the status comes MAC'd only.
-                if (authenticated && cla != 0x84) {
-                    throw GpException.of(GpException.SW_SEC_STATUS_NOT_SATISFIED);
-                }
+                // GP 2.3.1, Table 11-2: the minimum security level of GET STATUS is AUTHENTICATED.
+                requireChannel(authenticated, cla);
                 return getStatus(p1, p2, payload);
             case INS_INSTALL:
             case INS_LOAD:
@@ -454,18 +453,34 @@ public final class CardManager {
         } else {
             throw GpException.of(GpException.SW_WRONG_P1P2);
         }
-        List<Object[]> tags = Ber.parse(tagList);
-        if (tags == null) {
-            throw GpException.of(GpException.SW_WRONG_LENGTH);
+        if (kind == Kind.ISD && (p2 & 0x01) != 0) {
+            // GP 2.3.1, 11.4.2.2: asked for the Issuer Security Domain alone, the card
+            // rejects the next-occurrence indicator
+            throw GpException.of(GpException.SW_WRONG_P1P2);
         }
-        for (Object[] t : tags) {
-            if (((byte[]) t[1]).length != 0) {
-                throw GpException.of(GpException.SW_WRONG_LENGTH);
+        // GP 2.3.1, 11.4.2.3: the AID (tag '4F') is the search qualifier that shall be there. Empty,
+        // it lists every entry of the kind; a RID or a whole AID selects the entries whose AID starts
+        // with it. Other search criteria and a tag list (tag '5C') are not supported here and are
+        // ignored, which is what the specification asks of a card that does not support them. Asked
+        // for the Issuer Security Domain alone (11.4.2.1), the search criteria is ignored altogether.
+        byte[] search = new byte[0];
+        if (kind != Kind.ISD) {
+            search = null;
+            List<Object[]> tags = Ber.parse(tagList);
+            if (tags != null) {
+                for (Object[] t : tags) {
+                    if ((Integer) t[0] == 0x4F && search == null) {
+                        search = (byte[]) t[1];
+                    }
+                }
+            }
+            if (search == null) {
+                throw GpException.of(GpException.SW_WRONG_DATA);
             }
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         for (Entry e : registry.values()) {
-            if (e.kind == kind) {
+            if (e.kind == kind && startsWith(e.aid, search)) {
                 out.writeBytes(entryTlv(e));
             }
         }
@@ -475,13 +490,14 @@ public final class CardManager {
         }
         int offset;
         if ((p2 & 0x01) != 0) {
-            if (statusResponse == null || statusKind != kind) {
+            if (statusResponse == null || statusKind != kind || !Arrays.equals(statusSearch, search)) {
                 throw GpException.of(GpException.SW_WRONG_P1P2);
             }
             offset = statusNext;
         } else {
             statusResponse = response;
             statusKind = kind;
+            statusSearch = search;
             offset = 0;
         }
         if (offset >= response.length && offset > 0) {
@@ -496,6 +512,11 @@ public final class CardManager {
         apdu[apdu.length - 2] = (byte) (sw >> 8);
         apdu[apdu.length - 1] = (byte) sw;
         return new ResponseAPDU(apdu);
+    }
+
+    /** True if {@code aid} begins with {@code prefix}; an empty prefix matches every AID. */
+    private static boolean startsWith(byte[] aid, byte[] prefix) {
+        return aid.length >= prefix.length && Arrays.equals(aid, 0, prefix.length, prefix, 0, prefix.length);
     }
 
     private byte[] entryTlv(Entry e) {
