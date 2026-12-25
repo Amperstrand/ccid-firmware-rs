@@ -647,7 +647,7 @@ public final class CardManagerTest {
             expectSw(h4.initializeUpdate(0x11, 2, ENC2, MAC2, CH8), 0x9000);
             expectSw(h4.externalAuthenticate(), 0x9000);
         });
-        checks.check("the specification's EXTERNAL AUTHENTICATE form (level in P2) is taken as well", () -> {
+        checks.check("EXTERNAL AUTHENTICATE with the level in P2 is taken as well (a form no GP 2.3 text defines)", () -> {
             CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
             Host h5 = new Host(m);
             expectSw(h5.selectIsd(), 0x9000);

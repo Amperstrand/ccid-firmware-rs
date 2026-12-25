@@ -416,7 +416,9 @@ public final class CardManager {
                 return authenticationFailed();
             }
             // GlobalPlatformPro and the specter client send the level in P1 with
-            // P2 = 00; the specification's form is the level in P2. Both are taken.
+            // P2 = 00: the form both specifications define (GP 2.3.1 E.5.2.2 and
+            // E.5.2.4; SCP03 v1.1.2 7.1.2.2 to 7.1.2.4). A level in P2 is taken as
+            // well, a form no GP 2.3 text defines.
             int level = p2 != 0x00 ? p2 : p1;
             if (level != SecureChannel.LEVEL_C_MAC) {
                 throw GpException.of(GpException.SW_WRONG_P1P2);
