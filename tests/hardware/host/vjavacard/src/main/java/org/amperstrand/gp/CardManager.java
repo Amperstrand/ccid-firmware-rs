@@ -26,6 +26,9 @@ import javax.smartcardio.ResponseAPDU;
  * with: GlobalPlatformPro and the card client of specter-diy
  * (keystore.javacard.gp). Where they differ from each other the card
  * manager takes both forms; that is noted at the command.
+ *
+ * Where this stands against the two specifications, clause by clause, is
+ * docs/VJAVACARD_GP_SPEC_AUDIT.md.
  */
 public final class CardManager {
     /** What a registry entry is. */
