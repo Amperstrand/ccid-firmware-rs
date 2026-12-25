@@ -26,6 +26,9 @@ import javax.smartcardio.ResponseAPDU;
  * with: GlobalPlatformPro and the card client of specter-diy
  * (keystore.javacard.gp). Where they differ from each other the card
  * manager takes both forms; that is noted at the command.
+ *
+ * Where this stands against the two specifications, clause by clause, is
+ * docs/VJAVACARD_GP_SPEC_AUDIT.md.
  */
 public final class CardManager {
     /** What a registry entry is. */
@@ -75,6 +78,8 @@ public final class CardManager {
     public static final int LC_LOADED = 0x01;
     public static final int LC_INSTALLED = 0x03;
     public static final int LC_SELECTABLE = 0x07;
+    /** The Issuer Security Domain inherits the card Life Cycle State (GP 2.3.1, Table 11-6). */
+    public static final int LC_OP_READY = 0x01;
 
     private static final int INS_SELECT = 0xA4;
     private static final int INS_GET_DATA = 0xCA;
@@ -182,6 +187,7 @@ public final class CardManager {
     private boolean selected;
     private byte[] statusResponse;
     private Kind statusKind;
+    private byte[] statusSearch;
     private int statusNext;
 
     public CardManager(CardManagerConfig cfg, ExecutionBackend backend, AppletRouter router, Random rng) {
@@ -191,8 +197,13 @@ public final class CardManager {
         this.rng = rng;
         this.retriesLeft = cfg.maxRetries;
         this.sequenceCounter = cfg.sequenceCounter;
-        Entry isd = new Entry(cfg.primaryIsdAid(), Kind.ISD, LC_SELECTABLE);
+        // OP_READY, and the privileges the fleet's J3R180 lists for its ISD (Table 11-7 to 11-9):
+        // byte 1, Security Domain, Card Lock, Card Terminate, Card Reset and CVM Management; byte 2,
+        // all seven but Global Service; byte 3, Receipt Generation. Both as the bench card
+        // 50942720/6782 answered one authenticated listing (issue #127 ledger, 2026-12-24).
+        Entry isd = new Entry(cfg.primaryIsdAid(), Kind.ISD, LC_OP_READY);
         isd.sdAid = cfg.primaryIsdAid().clone();
+        isd.privileges = new byte[]{(byte) 0x9E, (byte) 0xFE, (byte) 0x80};
         registry.put(Ber.hex(isd.aid), isd);
     }
 
@@ -271,10 +282,8 @@ public final class CardManager {
             case INS_GET_DATA:
                 return getData(p1, p2, payload, authenticated);
             case INS_GET_STATUS:
-                // Once the channel authenticates at C-MAC, the status comes MAC'd only.
-                if (authenticated && cla != 0x84) {
-                    throw GpException.of(GpException.SW_SEC_STATUS_NOT_SATISFIED);
-                }
+                // GP 2.3.1, Table 11-2: the minimum security level of GET STATUS is AUTHENTICATED.
+                requireChannel(authenticated, cla);
                 return getStatus(p1, p2, payload);
             case INS_INSTALL:
             case INS_LOAD:
@@ -298,9 +307,16 @@ public final class CardManager {
     // ---- SELECT and GET DATA ------------------------------------------------
 
     byte[] recognitionData() {
-        // GlobalPlatform card: 1.2.840.114283.1; GP 2.3.1: .2.2.3.1; SCP02: .4.2.2; SCP03: .4.3.3
+        // Card Recognition Data, GP 2.3.1 Annex H, Table H-1 (Format 1). The OIDs sit under
+        // 1.2.840.114283: .1 GlobalPlatform card; tag 60 with .2.2.3.1, the card specification
+        // version; tag 63 with .3, a card identified by IIN and CIN (Note 3); tag 64 per secure
+        // channel protocol with .4.scp.i (Note 4). "i" is the implementation bitmap of the channel
+        // this card manager runs: SCP02 '15' (Annex E, Table E-1: explicit initiation, C-MAC on the
+        // modified APDU, ICV zero, ICV encryption, three session keys, no R-MAC); SCP03 '00'
+        // (SCP03 v1.1.2, Table 5-1: random card challenge, no R-MAC, no R-ENCRYPTION).
         byte[] card = Ber.tlv(0x06, Ber.unhex("2A864886FC6B01"));
         byte[] version = Ber.tlv(0x60, Ber.tlv(0x06, Ber.unhex("2A864886FC6B02020301")));
+        byte[] identification = Ber.tlv(0x63, Ber.tlv(0x06, Ber.unhex("2A864886FC6B03")));
         ByteArrayOutputStream scps = new ByteArrayOutputStream();
         boolean[] seen = new boolean[2];
         for (CardManagerConfig.KeySet ks : cfg.keySets.values()) {
@@ -308,15 +324,19 @@ public final class CardManager {
                 continue;
             }
             seen[ks.scp - 2] = true;
-            scps.writeBytes(Ber.tlv(0x63, Ber.tlv(0x06,
-                    Ber.unhex(ks.scp == 2 ? "2A864886FC6B040202" : "2A864886FC6B040303"))));
+            scps.writeBytes(Ber.tlv(0x64, Ber.tlv(0x06,
+                    Ber.unhex(ks.scp == 2 ? "2A864886FC6B040215" : "2A864886FC6B040300"))));
         }
-        return Ber.cat(card, version, scps.toByteArray());
+        return Ber.cat(card, version, identification, scps.toByteArray());
     }
 
     private byte[] isdFci() {
-        return Ber.tlv(0x6F, Ber.cat(Ber.tlv(0x84, cfg.primaryIsdAid()),
-                Ber.tlv(0xA5, Ber.tlv(0x73, recognitionData()))));
+        // GP 2.3.1, Table 11-82: 84 and A5 are mandatory, so is 9F65 inside A5 (the most data a
+        // command may carry: 255 bytes, as the fleet's J3R180 answers it). 73 is optional there; this
+        // card also gives it, which the fleet's card does not (6F10 8408 A000000151000000 A504
+        // 9F6501FF, issue #127 ledger, 2026-12-25).
+        byte[] management = Ber.cat(Ber.tlv2(0x9F65, new byte[]{0x01, (byte) 0xFF}), Ber.tlv(0x73, recognitionData()));
+        return Ber.tlv(0x6F, Ber.cat(Ber.tlv(0x84, cfg.primaryIsdAid()), Ber.tlv(0xA5, management)));
     }
 
     private ResponseAPDU getData(int p1, int p2, byte[] payload, boolean authenticated)
@@ -399,7 +419,9 @@ public final class CardManager {
                 return authenticationFailed();
             }
             // GlobalPlatformPro and the specter client send the level in P1 with
-            // P2 = 00; the specification's form is the level in P2. Both are taken.
+            // P2 = 00: the form both specifications define (GP 2.3.1 E.5.2.2 and
+            // E.5.2.4; SCP03 v1.1.2 7.1.2.2 to 7.1.2.4). A level in P2 is taken as
+            // well, a form no GP 2.3 text defines.
             int level = p2 != 0x00 ? p2 : p1;
             if (level != SecureChannel.LEVEL_C_MAC) {
                 throw GpException.of(GpException.SW_WRONG_P1P2);
@@ -443,18 +465,34 @@ public final class CardManager {
         } else {
             throw GpException.of(GpException.SW_WRONG_P1P2);
         }
-        List<Object[]> tags = Ber.parse(tagList);
-        if (tags == null) {
-            throw GpException.of(GpException.SW_WRONG_LENGTH);
+        if (kind == Kind.ISD && (p2 & 0x01) != 0) {
+            // GP 2.3.1, 11.4.2.2: asked for the Issuer Security Domain alone, the card
+            // rejects the next-occurrence indicator
+            throw GpException.of(GpException.SW_WRONG_P1P2);
         }
-        for (Object[] t : tags) {
-            if (((byte[]) t[1]).length != 0) {
-                throw GpException.of(GpException.SW_WRONG_LENGTH);
+        // GP 2.3.1, 11.4.2.3: the AID (tag '4F') is the search qualifier that shall be there. Empty,
+        // it lists every entry of the kind; a RID or a whole AID selects the entries whose AID starts
+        // with it. Other search criteria and a tag list (tag '5C') are not supported here and are
+        // ignored, which is what the specification asks of a card that does not support them. Asked
+        // for the Issuer Security Domain alone (11.4.2.1), the search criteria is ignored altogether.
+        byte[] search = new byte[0];
+        if (kind != Kind.ISD) {
+            search = null;
+            List<Object[]> tags = Ber.parse(tagList);
+            if (tags != null) {
+                for (Object[] t : tags) {
+                    if ((Integer) t[0] == 0x4F && search == null) {
+                        search = (byte[]) t[1];
+                    }
+                }
+            }
+            if (search == null) {
+                throw GpException.of(GpException.SW_WRONG_DATA);
             }
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         for (Entry e : registry.values()) {
-            if (e.kind == kind) {
+            if (e.kind == kind && startsWith(e.aid, search)) {
                 out.writeBytes(entryTlv(e));
             }
         }
@@ -464,13 +502,14 @@ public final class CardManager {
         }
         int offset;
         if ((p2 & 0x01) != 0) {
-            if (statusResponse == null || statusKind != kind) {
+            if (statusResponse == null || statusKind != kind || !Arrays.equals(statusSearch, search)) {
                 throw GpException.of(GpException.SW_WRONG_P1P2);
             }
             offset = statusNext;
         } else {
             statusResponse = response;
             statusKind = kind;
+            statusSearch = search;
             offset = 0;
         }
         if (offset >= response.length && offset > 0) {
@@ -487,16 +526,24 @@ public final class CardManager {
         return new ResponseAPDU(apdu);
     }
 
+    /** True if {@code aid} begins with {@code prefix}; an empty prefix matches every AID. */
+    private static boolean startsWith(byte[] aid, byte[] prefix) {
+        return aid.length >= prefix.length && Arrays.equals(aid, 0, prefix.length, prefix, 0, prefix.length);
+    }
+
     private byte[] entryTlv(Entry e) {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.writeBytes(Ber.tlv(0x4F, e.aid));
         body.writeBytes(Ber.tlv2(0x9F70, new byte[]{(byte) e.lifecycle}));
-        if (e.kind == Kind.APP) {
-            body.writeBytes(Ber.tlv(0xC5, e.privileges));
-            if (!cfg.isIsd(e.sdAid)) {
-                // only an instance that lives in a supplementary security domain says which
-                body.writeBytes(Ber.tlv(0xCC, e.sdAid));
-            }
+        if (e.kind == Kind.APP || e.kind == Kind.ISD) {
+            // GP 2.3.1, 11.4.3.1: without a tag list, the privileges shall be present for the Issuer
+            // Security Domain and for applications, on three bytes (Table 11-36). A client may have
+            // sent fewer: the value is padded, byte 1 first.
+            body.writeBytes(Ber.tlv(0xC5, Arrays.copyOf(e.privileges, 3)));
+        }
+        if (e.kind == Kind.APP && !cfg.isIsd(e.sdAid)) {
+            // only an instance that lives in a supplementary security domain says which
+            body.writeBytes(Ber.tlv(0xCC, e.sdAid));
         }
         if (e.kind == Kind.LOADFILE) {
             body.writeBytes(Ber.tlv(0xCE, new byte[]{(byte) e.versionMajor, (byte) e.versionMinor}));
@@ -533,7 +580,7 @@ public final class CardManager {
                 throw GpException.of(GpException.SW_ALREADY_EXISTS);
             }
             loading = new Loading(pkg);
-            return ok(new byte[0]);
+            return noConfirmation();
         }
         if (p1 == P1_INSTALL_AND_MAKE_SELECTABLE) {
             byte[] applet = c.aid();
@@ -574,7 +621,7 @@ public final class CardManager {
             entry.versionMajor = lf.versionMajor;
             entry.versionMinor = lf.versionMinor;
             registry.put(Ber.hex(instance), entry);
-            return ok(new byte[0]);
+            return noConfirmation();
         }
         throw GpException.of(GpException.SW_FUNC_NOT_SUPPORTED);
     }
@@ -598,7 +645,7 @@ public final class CardManager {
         }
         loading.image.write(data, 0, data.length);
         if ((p1 & 0x80) == 0) {
-            return ok(new byte[0]);
+            return noConfirmation();
         }
         byte[] block = loading.image.toByteArray();
         // the last block decides: a refused image ends this LOAD, the package starts over
@@ -615,7 +662,7 @@ public final class CardManager {
         entry.imageLength = file.image.length;
         registry.put(Ber.hex(entry.aid), entry);
         loading = null;
-        return ok(new byte[0]);
+        return noConfirmation();
     }
 
     // ---- DELETE ---------------------------------------------------------------
@@ -658,7 +705,7 @@ public final class CardManager {
             backend.unlink(target.aid, target.appletAids);
         }
         registry.remove(Ber.hex(target.aid));
-        return ok(new byte[0]);
+        return noConfirmation();
     }
 
     // ---- helpers --------------------------------------------------------------
@@ -674,6 +721,14 @@ public final class CardManager {
             }
         }
         return false;
+    }
+
+    /**
+     * What INSTALL, LOAD and DELETE answer: a data field of one byte, '00', no
+     * confirmation following it (GP 2.3.1, 11.2.3.1, 11.5.3.1 and 11.6.3.1).
+     */
+    private static ResponseAPDU noConfirmation() {
+        return ok(new byte[]{0});
     }
 
     private static ResponseAPDU ok(byte[] data) {
