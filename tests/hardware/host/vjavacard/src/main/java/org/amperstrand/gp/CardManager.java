@@ -183,6 +183,8 @@ public final class CardManager {
     private int sequenceCounter;
     private SecureChannel pending;
     private SecureChannel session;
+    /** A command aborted the session in this application session, and nothing ended it yet (GP 2.3.1, E.1.6). */
+    private boolean sessionAborted;
     private Loading loading;
     private boolean selected;
     private byte[] statusResponse;
@@ -214,15 +216,35 @@ public final class CardManager {
         int p2 = command.getP2() & 0xFF;
         try {
             if (ins == INS_SELECT) {
+                int cla = command.getCLA() & 0xFF;
+                byte[] name = command.getData();
+                if (session != null && cla == 0x84) {
+                    // GP 2.3.1, E.1.6: with a session active the security of every command is
+                    // checked, so a MAC'd SELECT carries a MAC, verified here
+                    try {
+                        name = session.unwrap(cla, ins, p1, p2, name);
+                    } catch (GpException e) {
+                        abortSession();
+                        throw e;
+                    }
+                }
+                // GP 2.3.1, E.1.6: a new selection ends the application session, and with it the
+                // secure channel session, aborted or still open. The fleet's card was not asked
+                // what a selection does to its channel; a real reader's reset clears it anyway
+                // between two clients, and this is what does the same here.
+                session = null;
+                sessionAborted = false;
                 if (p1 == 0x04) {
-                    byte[] aid = command.getData();
                     // An empty name selects the default application: this one.
-                    if (aid.length == 0 || cfg.isIsd(aid)) {
+                    if (name.length == 0 || cfg.isIsd(name)) {
                         selected = true;
                         return ok(isdFci());
                     }
                 }
                 selected = false;
+                if (name != command.getData()) {
+                    command = new CommandAPDU(0x00, INS_SELECT, p1, p2, name, 256);
+                }
                 return router.route(command);
             }
             if (!selected) {
@@ -239,6 +261,7 @@ public final class CardManager {
         selected = false;
         pending = null;
         session = null;
+        sessionAborted = false;
         loading = null;
         statusResponse = null;
     }
@@ -261,9 +284,23 @@ public final class CardManager {
         return session != null;
     }
 
+    /** True from the command that aborted the session until a new INITIALIZE UPDATE or the end of the card session. */
+    public boolean isSessionAborted() {
+        return sessionAborted;
+    }
+
     private ResponseAPDU manager(int cla, int ins, int p1, int p2, byte[] data) throws GpException {
         if (ins == INS_INITIALIZE_UPDATE) {
+            // GP 2.3.1, E.1.6: the attempt to initiate a new session terminates the current one, aborted or not
+            sessionAborted = false;
             return initializeUpdate(p1, data);
+        }
+        if (sessionAborted) {
+            // GP 2.3.1, E.1.6: an aborted session is not terminated, and until it is every command
+            // of this application session is "rejected with a security error". The fleet's J3R180
+            // answers so (ccid-firmware-rs#127, 2026-12-25: a plain CPLC read, then a MAC'd
+            // GET STATUS, both 6982).
+            throw GpException.of(GpException.SW_SEC_STATUS_NOT_SATISFIED);
         }
         if (ins == INS_EXTERNAL_AUTHENTICATE) {
             return externalAuthenticate(p1, p2, data);
@@ -273,8 +310,21 @@ public final class CardManager {
             if (session == null) {
                 throw GpException.of(GpException.SW_SEC_STATUS_NOT_SATISFIED);
             }
-            payload = session.unwrap(cla, ins, p1, p2, data);
+            try {
+                payload = session.unwrap(cla, ins, p1, p2, data);
+            } catch (GpException e) {
+                // GP 2.3.1, E.1.6: the first command with an erroneous protection aborts the session
+                abortSession();
+                throw e;
+            }
         } else {
+            if (session != null) {
+                // GP 2.3.1, E.1.6: a command without the protection the session requires is "rejected
+                // with a security error, the Secure Channel Session aborted", whatever its CLA says.
+                // SELECT is not seen here: it is answered before this point and keeps the channel.
+                abortSession();
+                throw GpException.of(GpException.SW_SEC_STATUS_NOT_SATISFIED);
+            }
             payload = data;
         }
         boolean authenticated = session != null;
@@ -407,6 +457,15 @@ public final class CardManager {
         return ok(response);
     }
 
+    /**
+     * GP 2.3.1, E.1.6: an aborted session is "still considered not terminated"; the error condition
+     * persists until a new INITIALIZE UPDATE or the end of the card session. No retry is spent.
+     */
+    private void abortSession() {
+        session = null;
+        sessionAborted = true;
+    }
+
     private ResponseAPDU externalAuthenticate(int p1, int p2, byte[] data) throws GpException {
         if (pending == null) {
             throw GpException.of(GpException.SW_NO_PRECEDING_INIT_UPDATE);
@@ -495,6 +554,12 @@ public final class CardManager {
         }
         byte[] response = out.toByteArray();
         if (cfg.statusBlockSize <= 0) {
+            // One block holds the whole answer: there is no next occurrence to ask for. The fleet's
+            // J3R180 answers 6A86 to that ask (ccid-firmware-rs#127, 2026-12-25), as the block mode
+            // below does at the end of its last block.
+            if ((p2 & 0x01) != 0) {
+                throw GpException.of(GpException.SW_WRONG_P1P2);
+            }
             return ok(response);
         }
         int offset;

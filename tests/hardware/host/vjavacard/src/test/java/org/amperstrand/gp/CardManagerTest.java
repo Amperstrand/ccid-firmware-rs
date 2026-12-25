@@ -481,24 +481,34 @@ public final class CardManagerTest {
             expectSw(host.getStatus(0x80, 0x02), 0x9000);
             expectSw(host.getStatus(0x80, 0x02), 0x9000);
         });
-        checks.check("with the channel open a plain GET STATUS is refused (6982), the CPLC still reads", () -> {
+        checks.check("with the channel open a plain command is refused (6982) and aborts the session; "
+                + "a new INITIALIZE UPDATE starts one", () -> {
             expectSw(host.plain(0x80, 0xF2, 0x80, 0x02, h("4F00")), 0x6982);
-            expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x9000);
+            // GP 2.3.1, E.1.6: aborted, not terminated: everything is refused until the session ends
+            if (cm.hasSecureChannel() || !cm.isSessionAborted()) {
+                throw new AssertionError("a plain command did not abort the session");
+            }
+            expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x6982);
+            expectSw(host.getStatus(0x80, 0x02), 0x6982);
+            expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            expectSw(host.getStatus(0x80, 0x02), 0x9000);
         });
-        checks.check("a MAC that does not verify is refused (6982) and does not spend a retry", () -> {
+        checks.check("a MAC that does not verify is refused (6982), aborts the session and does not spend a retry", () -> {
             int before = cm.retriesLeft();
-            byte[] good = host.hostCryptogram();
+            host.hostCryptogram();
             byte[] header = {(byte) 0x84, (byte) 0xF2, (byte) 0x80, 0x02, 0x0A};
             byte[] calc = host.mac(host.chain, header, h("4F00"));
             byte[] corrupted = Arrays.copyOf(calc, 8);
             corrupted[0] ^= 1;
             expectSw(cm.process(new CommandAPDU(0x84, 0xF2, 0x80, 0x02, cat(h("4F00"), corrupted))), 0x6982);
-            // the card's chaining value moved on with the MAC it calculated: the next command still works
-            host.chain = GpCrypto.desEcb(calc, Arrays.copyOf(host.sMac, 8));
-            expectSw(host.getStatus(0x80, 0x02), 0x9000);
+            // GP 2.3.1, E.1.6: the first command with an erroneous protection aborts the session
+            expectSw(host.getStatus(0x80, 0x02), 0x6982);
+            expectSw(host.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x6982);
             if (cm.retriesLeft() != before) {
                 throw new AssertionError("a bad MAC spent a retry");
             }
+            expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            expectSw(host.getStatus(0x80, 0x02), 0x9000);
         });
         checks.check("INSTALL [for load] then LOAD: the package is in the registry", () -> {
             expectSw(host.install(0x02, PKG, ISD, new byte[0], new byte[0]), 0x9000);
@@ -559,6 +569,74 @@ public final class CardManagerTest {
         checks.check("a new INITIALIZE UPDATE ends the open channel", () -> {
             expectSw(host.plain(0x80, 0x50, 0x11, 0x00, CH8), 0x9000);
             expectSw(host.getStatus(0x80, 0x02), 0x6982);
+        });
+        checks.check("session abort rules (E.1.6), in the order of the card probe of 2026-12-25: a plain CPLC "
+                + "read, then a MAC'd GET STATUS", () -> {
+            CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
+            Host h9 = new Host(m);
+            expectSw(h9.selectIsd(), 0x9000);
+            expectSw(h9.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP03), 0x9000);
+            expectSw(h9.getStatus(0x80, 0x02), 0x9000);
+            expectSw(h9.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x6982); // the card: 6982, no data
+            expectSw(h9.getStatus(0x80, 0x02), 0x6982); // the card: 6982
+            // a selection terminates the aborted session: no channel, and no abort either
+            expectSw(h9.selectIsd(), 0x9000);
+            expectSw(h9.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x9000);
+            if (m.isSessionAborted() || m.hasSecureChannel()) {
+                throw new AssertionError("the selection did not terminate the aborted session");
+            }
+            expectSw(h9.getStatus(0x80, 0x02), 0x6982); // no channel: it ended with the selection
+            m.reset();
+            expectSw(h9.selectIsd(), 0x9000);
+            expectSw(h9.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x9000);
+            if (m.isSessionAborted() || m.hasSecureChannel()) {
+                throw new AssertionError("the end of the card session kept the abort");
+            }
+            expectSw(h9.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP03), 0x9000);
+            expectSw(h9.getStatus(0x80, 0x02), 0x9000);
+            if (m.retriesLeft() != 3) {
+                throw new AssertionError("an abort spent a retry");
+            }
+        });
+        checks.check("a selection ends the channel (E.1.6): a plain one is answered, a MAC'd one has its MAC "
+                + "verified first; the next MAC'd command is 6982 either way", () -> {
+            CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
+            Host h11 = new Host(m);
+            expectSw(h11.selectIsd(), 0x9000);
+            expectSw(h11.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            expectSw(h11.plain(0x00, 0xA4, 0x04, 0x00, h("A000000001")), 0x6A82); // no such applet; the channel ends
+            expectSw(h11.getStatus(0x80, 0x02), 0x6D00); // nothing is selected: routed
+            expectSw(h11.selectIsd(), 0x9000);
+            expectSw(h11.getStatus(0x80, 0x02), 0x6982); // the channel ended with the selection
+            expectSw(h11.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x9000); // and nothing is aborted
+            expectSw(h11.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            // a MAC'd SELECT of the card manager itself: the MAC verifies, the answer is the FCI
+            ResponseAPDU r = h11.macd(0xA4, 0x04, 0x00, ISD);
+            expectSw(r, 0x9000);
+            if (r.getData().length == 0) {
+                throw new AssertionError("no FCI for the MAC'd SELECT: " + hex(r.getBytes()));
+            }
+            expectSw(h11.getStatus(0x80, 0x02), 0x6982);
+            // a MAC'd SELECT whose MAC does not verify: refused, the session aborted
+            expectSw(h11.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            byte[] header = {(byte) 0x84, (byte) 0xA4, 0x04, 0x00, (byte) (ISD.length + 8)};
+            byte[] mac = h11.mac(h11.chain, header, ISD);
+            mac[0] ^= 1;
+            expectSw(m.process(new CommandAPDU(0x84, 0xA4, 0x04, 0x00, cat(ISD, mac))), 0x6982);
+            if (!m.isSessionAborted()) {
+                throw new AssertionError("a bad MAC on a SELECT did not abort the session");
+            }
+            expectSw(h11.plain(0x80, 0xCA, 0x9F, 0x7F, new byte[0]), 0x6982);
+        });
+        checks.check("without block mode there is no next occurrence: [next] answers 6A86, as on the fleet's card", () -> {
+            CardManager m = new CardManager(CardManagerConfig.defaults(), new FakeBackend(), noApplets(), fixedRandom());
+            Host h10 = new Host(m);
+            expectSw(h10.selectIsd(), 0x9000);
+            expectSw(h10.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
+            for (int p1 : new int[] {0x80, 0x40, 0x20, 0x10}) {
+                expectSw(h10.macd(0xF2, p1, 0x02, h("4F00")), 0x9000);
+                expectSw(h10.macd(0xF2, p1, 0x03, h("4F00")), 0x6A86);
+            }
         });
         checks.check("a wrong cryptogram spends a retry: 63 02, 63 01, then the card manager locks (69 83)", () -> {
             CardManagerConfig c = CardManagerConfig.defaults();
@@ -958,7 +1036,9 @@ public final class CardManagerTest {
             }
         });
         c.check("end to end, " + label + ": GET STATUS lists the instance; DELETE takes it and the package off", () -> {
+            // the plain SELECTs above ended the channel (GP 2.3.1, E.1.6): a new one for what follows
             expectSw(host.selectIsd(), 0x9000);
+            expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
             ResponseAPDU r = host.getStatus(0x40, 0x02);
             expectSw(r, 0x9000);
             if (Ber.hex(r.getData()).indexOf(hex(appletAid)) < 0) {
@@ -968,14 +1048,16 @@ public final class CardManagerTest {
             expectSw(host.delete(bundle.packageAid, 0x80), 0x9000);
             expectSw(host.plain(0x00, 0xA4, 0x04, 0x00, appletAid), 0x6A82);
             // a failed SELECT leaves no current application: the card manager has to be
-            // selected again before it hears anything (the channel itself survives)
+            // selected again before it hears anything, and the selection ended the channel
             expectSw(host.getStatus(0x20, 0x02), 0x6D00);
-            host.rechainAfterRouted();
             expectSw(host.selectIsd(), 0x9000);
+            expectSw(host.getStatus(0x20, 0x02), 0x6982); // no channel: it ended with the selection
+            expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
             expectBytes(new byte[0], host.getStatus(0x20, 0x02).getData());
         });
         c.check("end to end, " + label + ": the same package loads and installs again", () -> {
             expectSw(host.selectIsd(), 0x9000);
+            expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
             expectSw(host.install(0x02, bundle.packageAid, ISD, new byte[0], new byte[0]), 0x9000);
             int blocks = (block.length + blockSize - 1) / blockSize;
             for (int i = 0; i < blocks; i++) {
@@ -985,6 +1067,7 @@ public final class CardManagerTest {
             expectSw(host.install(0x0C, bundle.packageAid, appletAid, h("A00000000102"), new byte[0], h("C900")), 0x9000); // the specter form
             expectSw(host.plain(0x00, 0xA4, 0x04, 0x00, h("A00000000102")), 0x9000);
             expectSw(host.selectIsd(), 0x9000);
+            expectSw(host.open(CardManagerConfig.DEFAULT_KEY_VERSION_SCP02), 0x9000);
             expectSw(host.delete(bundle.packageAid, 0x80), 0x9000);
         });
     }

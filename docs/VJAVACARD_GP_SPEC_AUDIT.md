@@ -14,7 +14,9 @@ and the SELECT answering in `VpcdBridge` — against:
   answer is taken; where the charter itself names an answer, the charter's.
 
 Date: 2026-12-25. Author: the amperstrand-ops#236 session. No hardware in the
-loop beyond the vJavaCard seat itself (§6).
+loop beyond the vJavaCard seat itself for this change (§6); the fleet's card
+was asked the same day, and its answers are quoted where they are known (§4,
+§5).
 
 **Scope.** What the card manager implements: SELECT of the ISD, GET DATA
 (CPLC, Card Data), GET STATUS, INSTALL [for load] and INSTALL [for install
@@ -36,10 +38,11 @@ F2, F3 and F7 came from reading the response-message clauses against the
 code; F3 also from the fleet's own listing, which is on record: the ISD's
 life cycle and privileges are now the bench card's, not a guess.
 
-Three lenient and three strict habits are kept on purpose and recorded (§4),
-one of them open as a follow-up (§4, last item: the session abort rules).
-Four questions only a real card can settle are listed for the
-physical-card session (§5).
+Three lenient and three strict habits are kept on purpose and recorded (§4).
+One of them was left open there, the session abort rules; the card settled
+it on 2026-12-25 and the follow-up of the same session implemented it (§4,
+last item). Four questions only a real card can settle were listed for the
+physical-card session (§5); two of them are answered there now.
 
 ## 2. Fixed in this change
 
@@ -261,24 +264,48 @@ Table 11-26 would say `6A80`.
 
 **Small interpretations.** P1 `'10'` (load files *and their modules*) is
 answered like `'20'`: Java Card packages are not reported as separate
-modules. A get-next on an exhausted list answers `6A86`; Table 11-39 offers
-`6A88`. The get-next cursor lives until the card session ends, not until the
-card manager is deselected.
+modules. The fleet's card lists them, under `'84'`; the simulator's answer
+is kept, a known difference. A get-next on an exhausted list answers `6A86`;
+Table 11-39 offers `6A88`. The fleet's card answers `6A86` too (2026-12-25),
+and it answers `6A86` to a get-next when nothing was cut into blocks; the
+simulator does the same since the follow-up of amperstrand-ops#236. The
+get-next cursor lives until the card session ends, not until the card
+manager is deselected.
 
-**Open — the session abort rules are not implemented (follow-up, not in
-this change).** Chapter 10 and the protocol rules (E.1.6 for SCP02, 5.5 for
+**Seen on the fleet's card on 2026-12-25, not copied (ccid-firmware-rs#127).**
+It honours a tag list: with `5C 03 4F 9F70` the entry has those two tags
+only (the simulator ignores the tag list, as 11.4.3.1 allows). Without one,
+every entry carries more than 11-36 and 11-37 ask: the ISD `4F 9F70 C5 C4
+A0000001515350 CC A000000151000000`, an application `4F 9F70 C5 000000 C4
+<load file> CC <ISD>`, a load file `4F 9F70 CE <version> CC <ISD>`; the
+simulator sends the mandatory tags. A listing is cut at 239 bytes, in the
+middle of an entry (the simulator cuts at `statusblock`, off by default).
+INITIALIZE UPDATE with `'FF'` in P1 is `6A86` on the card (`6A88` here);
+`'00'` brings the card's own version on both.
+
+**The session abort rules (left open by the first change, implemented in its
+follow-up).** Chapter 10 and the protocol rules (E.1.6 for SCP02, 5.5 for
 SCP03) say that a command with the wrong or failed protection "shall be
 rejected with a security error, the Secure Channel Session aborted and the
 Current Security Level reset to NO_SECURITY_LEVEL", and that from then on
 every command of that application session is "rejected with a security
-error" until the session is terminated — by a new INITIALIZE UPDATE, a new
-selection, or the end of the card session. E.4.4 likewise retains only a
-*verified* C-MAC as the next ICV. The simulator refuses the offending command
-(`6982`) and keeps the channel: the next MAC'd command still works, and a
-plain CPLC read still answers. A client that slipped one plain command into
-an authenticated session would pass on the simulator and fail on a card that
-keeps the rule. Whether the fleet's card keeps it is not on record (§5);
-settling it on the card first is the cheaper order.
+error" until the session is terminated. The fleet's card keeps the rule: on
+2026-12-25 a plain CPLC read inside an authenticated session was refused
+`6982`, and the MAC'd GET STATUS after it `6982` (ccid-firmware-rs#127). The
+first change refused the offending command and kept the channel, so a client
+that slipped one plain command into an authenticated session passed on the
+simulator and failed on the card. The simulator now aborts the session on a
+plain command and on a MAC that does not verify alike — the same sentence of
+E.1.6 covers both; the card was asked the first only — and refuses every
+command with `6982` until a new INITIALIZE UPDATE or the end of the card
+session. A selection ends both, as E.1.6's list says ("Termination of the
+Application Session (e.g. new Application selection)"): a plain SELECT is
+answered and the channel is gone, a MAC'd SELECT has its MAC verified first
+(it used to be routed with its MAC still in the name). The fleet's card was
+not asked what a selection does to its channel. Before, the channel outlived
+a selection, so one client left it open for the next; with the abort rules
+that made the next client's plain CPLC read `6982`. E.4.4's point is moot
+after an abort: there is no next ICV to retain. No retry is spent by an abort.
 
 ## 5. Open: what only the bench card can settle
 
@@ -288,23 +315,30 @@ settling it on the card first is the cheaper order.
    budget-bearing (one retry spent, refunded by a later success per the
    ledger): the owner's call.
 2. **Does a plain command, or a failed MAC, inside an authenticated session
-   abort it?** A plain CPLC read inside an open session costs nothing; what
-   the next MAC'd command answers is the result.
+   abort it?** A plain command does: `6982`, then `6982` to the next MAC'd
+   command (2026-12-25; §4, last item). A failed MAC was not sent to the
+   card; the simulator follows E.1.6 for it.
 3. **What is the fleet's Card Recognition Data?** Table 11-2 gives GET DATA
    no minimum security level, so `80 CA 00 66 00` is in the zero-risk set.
    It would give the fleet's card-specification OID, its SCP list and its
    `'i'` values — the three things F1 had wrong for lack of a source.
+   Read on 2026-12-25; it is in the ledger verbatim. Its shape differs from
+   F1's: no key version after the SCP02 OID, no version after the SCP03 OID,
+   two more OIDs after them. The simulator's answer is left as F1 set it; a
+   reading for a later change.
 4. **Is the ISD's FCI the same by AID as by empty name?** The ledger holds
    the empty-name form only.
 
-Also to read there when a listing is next taken under a lease: the length of
-a real entry's `'C5'` (three bytes on this card now, F3; older cards answer
-one) and whether `'CC'` appears for instances of the ISD (it does not here).
+Read on the card on 2026-12-25: a real entry's `'C5'` is three bytes, as F3
+set, and `'CC'` appears on every entry of the card, naming the ISD as the
+associated security domain (it does not here).
 
 ## 6. How this was checked
 
-- **JUnit**, `CardManagerTest`: 79 tests, 0 failures (77 before). Each
-  finding has its check named above.
+- **JUnit**, `CardManagerTest`: 82 tests, 0 failures (77 before this work,
+  79 after the first change; the follow-up adds the session abort rules, the
+  selection that ends the channel, and the get-next check). Each finding has
+  its check named above.
 - **The host tests on the vJavaCard seat**, by hand, with this change's jar
   on a bridge started for the purpose: `tests/hardware/host/test_vjavacard.py`
   — 9 of 13 pass (ATR shape, SELECT answers, `gp -l` on the card manager,
