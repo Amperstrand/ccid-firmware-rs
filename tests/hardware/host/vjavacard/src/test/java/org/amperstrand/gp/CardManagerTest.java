@@ -781,6 +781,12 @@ public final class CardManagerTest {
                     || !"A00000000101".equals(CapBundle.aidFromUri("//aid/A000000001.01"))) {
                 throw new AssertionError(CapBundle.aidFromUri("//aid/A000000001/01"));
             }
+            try {
+                CapBundle.aidFromUri("A00000000101");
+                throw new AssertionError("a bare AID is not an //aid/ URI");
+            } catch (IllegalArgumentException expected) {
+                // said out loud, instead of a package registered under a mangled AID
+            }
         });
     }
 

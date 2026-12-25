@@ -106,7 +106,12 @@ public final class CapBundle {
 
     /** {@code //aid/B00B5111CB/01} or {@code //aid/B00B5111CB.01} to an AID hex string. */
     static String aidFromUri(String uri) {
-        String body = uri.substring(uri.indexOf("/aid/") + 5);
+        int at = uri.indexOf("/aid/");
+        if (at < 0) {
+            // a bare AID, or a URI of another kind, would otherwise lose its first characters
+            throw new IllegalArgumentException("applet AID is not an //aid/ URI: " + uri);
+        }
+        String body = uri.substring(at + 5);
         return body.replace('/', ' ').replace('.', ' ').replace(" ", "").toUpperCase();
     }
 
