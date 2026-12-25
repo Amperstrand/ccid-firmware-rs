@@ -365,9 +365,14 @@ public final class CardManagerTest {
             expectSw(r, 0x9000);
             expectBytes(Ber.tlv(0x6F, cat(Ber.tlv(0x84, ISD), Ber.tlv(0xA5, Ber.tlv(0x73, cm.recognitionData())))),
                     r.getData());
-            // the FCI carries every SCP the card has keys for
-            if (!hex(r.getData()).contains("2A864886FC6B040202") || !hex(r.getData()).contains("2A864886FC6B040303")) {
-                throw new AssertionError("FCI " + hex(r.getData()));
+            // the FCI carries the GlobalPlatform OIDs, each under its own tag (GP 2.3.1,
+            // Table H-1): the card, the specification version, the identification scheme,
+            // then one tag 64 per SCP the card has keys for, with the implementation bitmap
+            String oids = hex(cm.recognitionData());
+            String head = "06072A864886FC6B01" + "600C060A2A864886FC6B02020301" + "630906072A864886FC6B03";
+            if (!oids.startsWith(head) || !oids.contains("640B06092A864886FC6B040215")
+                    || !oids.contains("640B06092A864886FC6B040300") || oids.length() != head.length() + 52) {
+                throw new AssertionError("recognition data " + oids);
             }
         });
         checks.check("SELECT by the card manager AID (specter form, case 3 short) answers the same FCI", () -> {

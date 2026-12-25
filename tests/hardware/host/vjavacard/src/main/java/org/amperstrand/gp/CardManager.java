@@ -298,9 +298,16 @@ public final class CardManager {
     // ---- SELECT and GET DATA ------------------------------------------------
 
     byte[] recognitionData() {
-        // GlobalPlatform card: 1.2.840.114283.1; GP 2.3.1: .2.2.3.1; SCP02: .4.2.2; SCP03: .4.3.3
+        // Card Recognition Data, GP 2.3.1 Annex H, Table H-1 (Format 1). The OIDs sit under
+        // 1.2.840.114283: .1 GlobalPlatform card; tag 60 with .2.2.3.1, the card specification
+        // version; tag 63 with .3, a card identified by IIN and CIN (Note 3); tag 64 per secure
+        // channel protocol with .4.scp.i (Note 4). "i" is the implementation bitmap of the channel
+        // this card manager runs: SCP02 '15' (Annex E, Table E-1: explicit initiation, C-MAC on the
+        // modified APDU, ICV zero, ICV encryption, three session keys, no R-MAC); SCP03 '00'
+        // (SCP03 v1.1.2, Table 5-1: random card challenge, no R-MAC, no R-ENCRYPTION).
         byte[] card = Ber.tlv(0x06, Ber.unhex("2A864886FC6B01"));
         byte[] version = Ber.tlv(0x60, Ber.tlv(0x06, Ber.unhex("2A864886FC6B02020301")));
+        byte[] identification = Ber.tlv(0x63, Ber.tlv(0x06, Ber.unhex("2A864886FC6B03")));
         ByteArrayOutputStream scps = new ByteArrayOutputStream();
         boolean[] seen = new boolean[2];
         for (CardManagerConfig.KeySet ks : cfg.keySets.values()) {
@@ -308,10 +315,10 @@ public final class CardManager {
                 continue;
             }
             seen[ks.scp - 2] = true;
-            scps.writeBytes(Ber.tlv(0x63, Ber.tlv(0x06,
-                    Ber.unhex(ks.scp == 2 ? "2A864886FC6B040202" : "2A864886FC6B040303"))));
+            scps.writeBytes(Ber.tlv(0x64, Ber.tlv(0x06,
+                    Ber.unhex(ks.scp == 2 ? "2A864886FC6B040215" : "2A864886FC6B040300"))));
         }
-        return Ber.cat(card, version, scps.toByteArray());
+        return Ber.cat(card, version, identification, scps.toByteArray());
     }
 
     private byte[] isdFci() {
