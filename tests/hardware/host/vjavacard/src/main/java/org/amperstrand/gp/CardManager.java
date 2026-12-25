@@ -322,8 +322,12 @@ public final class CardManager {
     }
 
     private byte[] isdFci() {
-        return Ber.tlv(0x6F, Ber.cat(Ber.tlv(0x84, cfg.primaryIsdAid()),
-                Ber.tlv(0xA5, Ber.tlv(0x73, recognitionData()))));
+        // GP 2.3.1, Table 11-82: 84 and A5 are mandatory, so is 9F65 inside A5 (the most data a
+        // command may carry: 255 bytes, as the fleet's J3R180 answers it). 73 is optional there; this
+        // card also gives it, which the fleet's card does not (6F10 8408 A000000151000000 A504
+        // 9F6501FF, issue #127 ledger, 2026-12-25).
+        byte[] management = Ber.cat(Ber.tlv2(0x9F65, new byte[]{0x01, (byte) 0xFF}), Ber.tlv(0x73, recognitionData()));
+        return Ber.tlv(0x6F, Ber.cat(Ber.tlv(0x84, cfg.primaryIsdAid()), Ber.tlv(0xA5, management)));
     }
 
     private ResponseAPDU getData(int p1, int p2, byte[] payload, boolean authenticated)

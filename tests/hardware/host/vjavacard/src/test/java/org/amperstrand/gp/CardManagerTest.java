@@ -363,8 +363,10 @@ public final class CardManagerTest {
         checks.check("SELECT by an empty name answers the card manager FCI", () -> {
             ResponseAPDU r = host.selectIsd();
             expectSw(r, 0x9000);
-            expectBytes(Ber.tlv(0x6F, cat(Ber.tlv(0x84, ISD), Ber.tlv(0xA5, Ber.tlv(0x73, cm.recognitionData())))),
-                    r.getData());
+            // Table 11-82: 84, A5 and inside it 9F65 are mandatory; 73 is this card's addition
+            byte[] fci = Ber.tlv(0x6F, cat(Ber.tlv(0x84, ISD),
+                    Ber.tlv(0xA5, cat(Ber.tlv2(0x9F65, new byte[]{0x01, (byte) 0xFF}), Ber.tlv(0x73, cm.recognitionData())))));
+            expectBytes(fci, r.getData());
             // the FCI carries the GlobalPlatform OIDs, each under its own tag (GP 2.3.1,
             // Table H-1): the card, the specification version, the identification scheme,
             // then one tag 64 per SCP the card has keys for, with the implementation bitmap
