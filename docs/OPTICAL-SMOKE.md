@@ -36,8 +36,8 @@ The judge already exists, measured on a board: the board package's camera bench,
 pinned commit** — the same way the boot-smoke bench leg consumes the PR's image and never its
 code:
 
-    python3 benchrun.py burst --count 3 --settle 2 --out "$OUT"          # the page's frames, each with its account
-    python3 opticalhil.py check --run "$OUT" --rig RIG.json --all --out "$OUT/validity.json"
+    python3 benchrun.py burst --tag boot --n 3 --interval 1 --zoom 1.0 --ev -1.5 --out "$OUT"   # the page's frames, each with their account
+    python3 opticalhil.py check --run "$OUT/boot" --rig RIG.json --all --out "$OUT/boot/validity.json"
 
 - `index.html` and `server.py` are the camera: a page in the phone's Chrome over `adb reverse`,
   frames of the preview with their account. They know no firmware; they need a USB cable to
@@ -57,7 +57,7 @@ balance moves for a minute and more while its settings read the same (2026-12-26
 | screen | where | what the bench has for it | what is owed |
 |---|---|---|---|
 | STM32F469I-DISCO, 480x800 portrait | `examples/display_touch.rs` (LTDC, the synchronous board package); the bench's own panel | the whole bench: a rig from the calibration card's markers to a tenth of a pixel, the audit, the defect cards that measured what the camera sees (a one-pixel shift at 1.01 px against a floor of 0.07) | a golden photograph of this firmware's own first screen; the firmware does not draw the markers' card, so the rig is the bench's, from the package's `calib_card` flashed first |
-| M5StickC-Plus, ST7789 135x240 | feature `lcd` (`crates/boards/src/m5stick.rs`, `m5stick_lcd.rs`; issue #275) | **no rig.** The panel is found by its light only on a dark bench; in a lit room the finder takes the room. 135 by 240 pixels are about a tenth of the phone's frame at zoom 1 | a card with markers for this geometry, or a fixed jig whose quad is read once by hand; then a golden photograph |
+| M5StickC-Plus, ST7789 135x240 | feature `lcd` (`crates/boards/src/m5stick.rs`, `m5stick_lcd.rs`; issue #275) | **no rig.** The panel is found by its light only on a dark bench; in a lit room the finder takes the room. 135 by 240 panel pixels are about a hundredth of the phone's frame at zoom 1 | a card with markers for this geometry, or a fixed jig whose quad is read once by hand; then a golden photograph |
 
 Until the M5Stick column's "owed" is paid, its optical smoke is `SKIP`, and the honest line
 on the PR is `SKIP (no rig for 135x240)`.

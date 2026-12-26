@@ -55,6 +55,12 @@ image the restore leg rebuilds and flashes on any red/cancelled run —
 a failed gate must never leave the bad image serving. Bump it only to a
 bench-stamped known-good commit (docs/TESTED_AND_WORKING.md).
 
+## See also
+
+[OPTICAL-SMOKE.md](OPTICAL-SMOKE.md) — the next lesson after `compile-green ≠ boots` is
+`boots ≠ shows`: one photograph of the screen, judged by the board package's camera bench.
+Written 2026-12-26; inert like the bench legs above, and owned the same way.
+
 ## Open item (owner hand)
 
 The merge-gate paragraph for `AGENTS.md` (rule-0 family: boot-smoke red
