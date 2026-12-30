@@ -55,8 +55,70 @@ pub fn apdu(cla: u8, ins: u8, p1: u8, p2: u8, data: &[u8]) -> Result<Vec<u8>, Er
 }
 
 /// A connected card: exchange APDUs, get back (response, SW).
+///
+/// Production holds the real `pcsc::Card`. Under `cfg(test)` the field is
+/// a boxed [`RawCard`] so the host-only vector fence (`pcsc_fence.rs`) can
+/// run the real `transmit`/`exchange`/`atr` bodies over a scripted fake —
+/// no pcscd, reader or card is ever involved there.
 pub struct PcscCard {
+    #[cfg(not(test))]
     card: pcsc::Card,
+    #[cfg(test)]
+    card: Box<dyn RawCard>,
+}
+
+/// The two PC/SC calls this module makes on a connected card, named and
+/// shaped exactly like `pcsc::Card`'s inherent methods so the shared
+/// bodies compile against either. Production never uses this trait (the
+/// inherent methods win); it exists for the fence's fake.
+#[cfg(test)]
+trait RawCard {
+    fn transmit<'buf>(
+        &self,
+        send_buffer: &[u8],
+        receive_buffer: &'buf mut [u8],
+    ) -> Result<&'buf [u8], pcsc::Error>;
+    fn status2_owned(&self) -> Result<pcsc::CardStatusOwned, pcsc::Error>;
+}
+
+#[cfg(test)]
+impl RawCard for pcsc::Card {
+    fn transmit<'buf>(
+        &self,
+        send_buffer: &[u8],
+        receive_buffer: &'buf mut [u8],
+    ) -> Result<&'buf [u8], pcsc::Error> {
+        pcsc::Card::transmit(self, send_buffer, receive_buffer)
+    }
+    fn status2_owned(&self) -> Result<pcsc::CardStatusOwned, pcsc::Error> {
+        pcsc::Card::status2_owned(self)
+    }
+}
+
+/// Reader selection: the first listed name that contains `name_substr`
+/// (pcscd's order, case-sensitive), else a typed transport error.
+fn pick_reader<'a>(
+    readers: impl IntoIterator<Item = &'a std::ffi::CStr>,
+    name_substr: &str,
+) -> Result<String, Error> {
+    readers
+        .into_iter()
+        .map(|r| r.to_string_lossy())
+        .find(|s| s.contains(name_substr))
+        .map(|s| s.into_owned())
+        .ok_or(Error::Transport("no matching reader"))
+}
+
+/// R-APDU split: the last two bytes are SW, everything before is data.
+/// Fewer than two bytes never happened on the wire — a typed error, never
+/// a slicing panic.
+fn split_response(r: &[u8]) -> Result<(Vec<u8>, u16), Error> {
+    let n = r.len();
+    if n < 2 {
+        return Err(Error::Transport("short response"));
+    }
+    let sw = u16::from_be_bytes([r[n - 2], r[n - 1]]);
+    Ok((r[..n - 2].to_vec(), sw))
 }
 
 impl PcscCard {
@@ -70,20 +132,18 @@ impl PcscCard {
         let readers = ctx
             .list_readers(&mut buf)
             .map_err(|_| Error::Transport("list readers"))?;
-        let mut found = None;
-        for r in readers {
-            let s = r.to_string_lossy();
-            if s.contains(name_substr) {
-                found = Some(s.into_owned());
-                break;
-            }
-        }
-        let name = found.ok_or(Error::Transport("no matching reader"))?;
+        let name = pick_reader(readers, name_substr)?;
         let cstr = std::ffi::CString::new(name).map_err(|_| Error::Transport("reader name"))?;
         let card = ctx
             .connect(&cstr, pcsc::ShareMode::Shared, pcsc::Protocols::ANY)
             .map_err(|_| Error::Transport("connect card"))?;
-        Ok(Self { card })
+        #[cfg(not(test))]
+        let connected = Self { card };
+        #[cfg(test)]
+        let connected = Self {
+            card: Box::new(card),
+        };
+        Ok(connected)
     }
 
     pub fn atr(&self) -> Result<Vec<u8>, Error> {
@@ -102,12 +162,7 @@ impl PcscCard {
             .card
             .transmit(cmd, &mut resp)
             .map_err(|_| Error::Transport("transmit"))?;
-        let n = r.len();
-        if n < 2 {
-            return Err(Error::Transport("short response"));
-        }
-        let sw = u16::from_be_bytes([r[n - 2], r[n - 1]]);
-        Ok((r[..n - 2].to_vec(), sw))
+        split_response(r)
     }
 
     /// Convenience: build the case-verified APDU and transmit it;
@@ -197,3 +252,9 @@ mod tests {
         }
     }
 }
+
+/// The D-98 executing fence: the shared synthetic PC/SC vector corpus
+/// (`tests/pcsc-vectors.json`) driven through this crate's real bodies
+/// over a scripted card. Test-only; see the module's docs.
+#[cfg(test)]
+mod pcsc_fence;
