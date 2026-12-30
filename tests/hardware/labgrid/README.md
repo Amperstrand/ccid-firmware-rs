@@ -129,7 +129,7 @@ the 2026-10-14 class).
 
 | Fixture | Scope | Description |
 |---------|-------|-------------|
-| `bench_lock` | session | Cross-project flock on `/tmp/amperstrand-bench.lock` |
+| `bench_lock` | session | Cross-project flock on `/tmp/amperstrand-bench.lock`, taken through the tollgate-lab stock (`acquire_bench_lock`, pinned in `tools/hil/requirements-bench.txt`); without the stock the session errors, never runs unlocked |
 | `place_name` | function | Parametrized place acquire/release; busy → skip with holder, or queue with `--reserve` |
 | `labgrid_place` | session | Session hold of `stm32-ccid`; `--reserve` queues via coordinator reservation |
 | `bench` | session | Local host command runner (no SSH) |

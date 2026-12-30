@@ -13,7 +13,9 @@ Covers the review-debt extractions from the HIL conftest into bench.py
   --places selection.
 
 Run: python3 -m unittest tests/hardware/labgrid/test_bench_coordination.py
-(also collected by pytest). No hardware required.
+(also collected by pytest). No hardware required. The lock cases need
+tollgate-lab (the pinned ref in tools/hil/requirements-bench.txt): the
+flock is the stock, bench.py keeps only the adapter (tollgate-lab#38).
 """
 
 import fcntl
