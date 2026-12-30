@@ -12,3 +12,13 @@ pytest-timeout>=2.4
 pyserial>=3.5
 pyscard>=2.3
 labgrid>=26.0
+
+# The bench lock is the tollgate-lab stock (Amperstrand/tollgate-lab#38):
+# tests/hardware/labgrid/bench.py takes acquire_bench_lock from it and keeps
+# no copy. Not on PyPI, so pinned to the full sha of main read 2026-12-30 —
+# immutable; bump by editing the sha. MIT (its pyproject `license`), consumed
+# as a dependency only: nothing is copied between the repos. Without it the
+# harness REFUSES to run (BenchLockUnavailable), it never runs unlocked.
+# It brings its own tree (labgrid, pytest, paramiko, pyserial, attrs, pyyaml,
+# nostr-publish, coincurve).
+tollgate-lab @ git+https://github.com/Amperstrand/tollgate-lab.git@34afaa872b117b12cd7705f34c1c67d84769150b

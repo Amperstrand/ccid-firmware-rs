@@ -5,9 +5,11 @@ Three exclusivity layers, taken in this order and never reversed
 (AB-BA — same protocol as bolty-rs tools/hil, documented in
 docs/labgrid-bench-sharing.md):
 
-1. BenchLock flock on /tmp/amperstrand-bench.lock — the only layer that
-   excludes same-user sessions of OTHER projects on the shared bench
-   (bolty-rs, micronuts): labgrid places only exclude per-place.
+1. BenchLock flock on /tmp/amperstrand-bench.lock — the tollgate-lab
+   stock (acquire_bench_lock), through the adapter in bench_lock() below;
+   the only layer that excludes same-user sessions of OTHER projects on
+   the shared bench (bolty-rs, micronuts): labgrid places only exclude
+   per-place.
 2. labgrid place acquisition — excludes other labgrid sessions per-place.
 3. Tests that only read pcscd state need neither, but MUST NOT run while
    another holder toggles pcscd (the battery stops/starts it).
@@ -18,19 +20,22 @@ results/history.jsonl (OpenHTF pattern, borrowed from bolty-rs).
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import subprocess
 import sys
 import time
-import contextlib
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 RESULTS_DIR = Path(__file__).parent / "results"
 LEDGER_PATH = RESULTS_DIR / "history.jsonl"
 BENCH_LOCK_PATH = Path("/tmp/amperstrand-bench.lock")
+# The lock is the tollgate-lab stock (hardware/bench_lock.acquire_bench_lock,
+# pinned in tools/hil/requirements-bench.txt); this file keeps only ccid's
+# policy around it — see bench_lock() below.
+BENCH_LOCK_PROJECT = "ccid-firmware-rs"  # named in the holder note
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # for the note's branch
 
 # The bench's exported places (exporter-ai-legion-nfc.yaml).
 #
@@ -85,47 +90,86 @@ def place_holder(place: str) -> str | None:
     return ""
 
 
+class BenchLockHeld(Exception):
+    """The bench flock is held by another session: the stock's
+    BenchLockHeldError, in ccid's type and words. The caller decides to
+    skip or wait (the fixture skips the session, naming the holder)."""
+
+
+class BenchLockUnavailable(RuntimeError):
+    """The stock lock could not even be consulted (tollgate_lab not
+    importable, or the policy path unusable). Raised, never a skip and
+    never a local copy: a harness that cannot take the lock does not run."""
+
+
+def _stock_name(path: Path) -> str:
+    """ccid's lock path as the stock's `name`.
+
+    The stock derives its file from the name alone (`/tmp/{name}.lock`)
+    and takes no path: the name that lands it on ccid's path is that
+    path relative to /tmp, minus the `.lock` the stock adds back. The
+    policy path gives exactly the stock's own default name,
+    `amperstrand-bench` — the one file every project locks. A path
+    outside /tmp still resolves (the kernel walks the leading `..`).
+    """
+    p = str(path)
+    if p.endswith(".lock"):
+        p = p[: -len(".lock")]
+    return os.path.relpath(p, "/tmp")
+
+
 @contextmanager
 def bench_lock(timeout_s: float = 0.0):
-    """Cross-project bench flock. Non-blocking by default: a held lock
-    raises BenchLockHeld immediately (caller decides to skip or wait)."""
-    # The file is made writable by everyone once it exists: touch() asks for
-    # 0666 and the umask gives 0644, and a lock file another user cannot open
-    # O_RDWR locks that user out of the lock itself (2026-12-20, on the BSP's
-    # wrapper; the stock tollgate_lab.acquire_bench_lock was fixed the same
-    # day — this copy is that pattern, kept for the repo's own venv).
-    if not BENCH_LOCK_PATH.exists():
-        BENCH_LOCK_PATH.touch(exist_ok=True)
-        with contextlib.suppress(OSError):
-            BENCH_LOCK_PATH.chmod(0o666)
+    """Cross-project bench flock, taken through the stock
+    tollgate_lab.hardware.bench_lock.acquire_bench_lock
+    (Amperstrand/tollgate-lab#38: one lock, one home — the copy that
+    lived here is retired). Non-blocking by default: a held lock raises
+    BenchLockHeld immediately (caller decides to skip or wait).
+
+    What stays here is ccid's policy, nothing else: the path
+    (BENCH_LOCK_PATH, redirectable for the host tests), the project
+    named in the holder note, and the refusal the sessions read. Lock
+    order is unchanged — this lock FIRST, then any labgrid place, never
+    the reverse (module docstring, AB-BA avoidance).
+
+    The stock is imported when the lock is taken, not at import time:
+    this module is collected in the python-collect minimal env (pytest
+    only — AGENTS.md lazy-import doctrine). Not importable there is an
+    error here, not a fallback: no lock, no run.
+    """
     try:
-        fd = os.open(BENCH_LOCK_PATH, os.O_RDWR)
-    except PermissionError:
-        # flock(2) grants LOCK_EX on a read-only descriptor: the exclusion is
-        # the same; only a holder note could not be written, and none is.
-        fd = os.open(BENCH_LOCK_PATH, os.O_RDONLY)
-    deadline = time.monotonic() + timeout_s
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                os.close(fd)
-                raise BenchLockHeld(
-                    "bench flock held by another session (bolty-rs / "
-                    "micronuts / ccid): /tmp/amperstrand-bench.lock"
-                )
-            time.sleep(1.0)
+        from tollgate_lab.hardware.bench_lock import (
+            BenchLockHeldError,
+            acquire_bench_lock,
+        )
+    except ImportError as e:
+        raise BenchLockUnavailable(
+            f"the stock bench lock (tollgate_lab) is not importable — no "
+            f"lock, no run ({e}); install the pinned ref: pip3 install -r "
+            f"tools/hil/requirements-bench.txt"
+        ) from e
+    path = BENCH_LOCK_PATH
+    if not path.is_absolute() or not path.name.endswith(".lock"):
+        raise BenchLockUnavailable(
+            f"bench lock path unusable (want an absolute *.lock path): "
+            f"{str(path)!r} — no lock, no run"
+        )
     try:
-        yield
+        lock = acquire_bench_lock(
+            _stock_name(path),
+            timeout_s=timeout_s,
+            project=BENCH_LOCK_PROJECT,
+            cwd=str(_REPO_ROOT),
+        )
+    except BenchLockHeldError as held:
+        raise BenchLockHeld(
+            "bench flock held by another session (bolty-rs / micronuts / "
+            f"ccid): {path} — {held}"
+        ) from held
+    try:
+        yield lock
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-
-
-class BenchLockHeld(Exception):
-    pass
+        lock.release()
 
 
 @contextmanager
